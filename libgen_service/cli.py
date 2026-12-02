@@ -92,6 +92,14 @@ def cmd_info(args: argparse.Namespace, api: LibgenAPI) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
+    if file_info:
+        print(
+            f"file: {file_info.get('extension') or '?'} · "
+            f"{file_info.get('size_display') or '?'} · "
+            f"md5 {file_info.get('md5')}"
+        )
+        print()
+
     for book in books:
         print(book.title)
         if book.series:
@@ -137,6 +145,7 @@ def cmd_get(args: argparse.Namespace, api: LibgenAPI) -> int:
         args.md5,
         args.output,
         verify=not args.no_verify,
+        progress=progress,
     )
     if sys.stdout.isatty():
         sys.stdout.write("\r" + " " * 60 + "\r")
@@ -229,6 +238,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args, api) or 0)
     except LibgenError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

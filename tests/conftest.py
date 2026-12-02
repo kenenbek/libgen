@@ -138,6 +138,11 @@ class FakeClient:
                     "<table><tr><td>md5</td><td>x</td><td>1</td>"
                     "<td>104838884</td></tr></table>"
                 )
+            elif data.get("objects") == "f" and data.get("searchin") == "edonkey":
+                html = (
+                    "<table><tr><td>ed2k</td><td>x</td><td>2</td>"
+                    "<td>100406413, 104838884</td></tr></table>"
+                )
             elif data.get("searchin") == "isbn":
                 html = (FIXTURES / "batch_isbn_like.html").read_text(
                     encoding="utf-8-sig"

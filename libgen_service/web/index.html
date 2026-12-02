@@ -350,6 +350,7 @@
   }
   .badges span + span::before { content: "·"; margin: 0 8px; color: var(--rule); }
   .badge.ext { color: var(--ink); font-weight: 700; }
+  .badge.copies { color: var(--red); border: 1px solid var(--rule); padding: 0 5px; }
   .card-actions {
     display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
     padding-top: 2px;
@@ -467,6 +468,23 @@
   .file-row .t-prompt { color: var(--green); font-family: var(--mono); }
   .file-row .fname { flex: 1; min-width: 200px; font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
   .file-row .fmeta { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+  .avail {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: var(--mono); font-size: 9px; letter-spacing: .04em;
+    color: var(--muted); white-space: nowrap;
+  }
+  .avail::before { content: "●"; font-size: 7px; line-height: 1; }
+  .avail.ok { color: var(--green); }
+  .avail.missing { color: var(--red); }
+  .avail.unknown { color: var(--muted); }
+  .fallback-links {
+    display: inline-flex; gap: 10px; font-family: var(--mono); font-size: 9px;
+  }
+  .fallback-links[hidden] { display: none; }
+  .fallback-links a {
+    color: var(--red); text-decoration: none; border-bottom: 1px solid currentColor;
+  }
+  .fallback-links a:hover { color: var(--ink); }
   .description {
     white-space: pre-wrap; font-size: 14px; line-height: 1.65; color: var(--ink);
     max-height: 320px; overflow: auto; padding-right: 8px; margin-top: 10px;
@@ -554,16 +572,20 @@
   .infra-chain { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
   .infra-step {
     flex: 1 1 150px; min-width: 140px; padding: 10px 12px;
-    border: 1px solid var(--rule);
+    border: 1px solid var(--rule); display: flex; flex-direction: column; gap: 3px;
   }
   .infra-step b {
     display: block; font-size: 10px; text-transform: uppercase;
-    letter-spacing: .07em; margin-bottom: 4px;
+    letter-spacing: .07em; margin-bottom: 0;
   }
   .infra-step span {
     display: block; font-family: var(--mono); font-size: 9px;
     color: var(--muted); line-height: 1.5; word-break: break-word;
   }
+  .infra-step .num { color: var(--green); letter-spacing: .08em; }
+  .infra-step .host { color: var(--ink); font-weight: 700; }
+  .infra-step .hint { color: var(--green); }
+  .infra-step.clean { border-left: 3px solid var(--green); }
   .infra-arrow { align-self: center; color: var(--muted); font-family: var(--mono); }
   .infra-warnings { list-style: none; margin: 0; padding: 0; }
   .infra-warnings li {
@@ -584,6 +606,101 @@
     color: var(--muted);
   }
   .infra-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+
+  /* --------------------------------------------------------- infra map */
+  .infra-map {
+    border: 1px solid var(--rule); background: var(--paper);
+    padding: 10px 12px 2px; overflow-x: auto;
+  }
+  .infra-map svg { display: block; width: 100%; height: auto; min-width: 700px; }
+  .map-col {
+    font-family: var(--mono); font-size: 8.5px; letter-spacing: .1em;
+    fill: var(--muted); text-transform: uppercase;
+  }
+  .infra-map-head {
+    display: flex; flex-wrap: wrap; gap: 16px; padding: 0 2px 8px;
+    font-family: var(--mono); font-size: 9px; color: var(--muted);
+  }
+  .infra-map-head b { color: var(--ink); font-weight: 700; }
+  .map-node .map-frame { fill: var(--paper); stroke: var(--rule-strong); stroke-width: 1; }
+  .map-node.ok .map-frame { stroke: var(--green); }
+  .map-node.bad .map-frame { stroke: var(--red); }
+  .map-node.cf .map-frame { stroke-dasharray: 4 3; }
+  .map-node.primary .map-frame { stroke-width: 2; }
+  .map-node:hover .map-frame { stroke-width: 2; }
+  .map-primary-bar { fill: var(--green); }
+  .map-node a { cursor: pointer; }
+  .map-node a:hover .map-title { text-decoration: underline; }
+  .map-title { font-family: var(--mono); font-size: 11px; font-weight: 700; fill: var(--ink); }
+  .map-sub { font-family: var(--mono); font-size: 8.5px; fill: var(--muted); }
+  .map-lat-track { fill: var(--rule); }
+  .map-lat-fill { fill: var(--green); }
+  .map-lat-fill.mid { fill: var(--muted); }
+  .map-lat-fill.slow { fill: var(--red); }
+  .map-arrow { fill: none; stroke: var(--rule-strong); stroke-width: 1.2; }
+  .map-arrow.flow { stroke-dasharray: 5 4; animation: map-flow 1.6s linear infinite; }
+  @keyframes map-flow { to { stroke-dashoffset: -18; } }
+  @media (prefers-reduced-motion: reduce) {
+    .map-arrow.flow { animation: none; }
+  }
+  .map-arrow-label { font-family: var(--mono); font-size: 8px; fill: var(--muted); }
+  .map-dot { fill: var(--green); }
+  .map-dot.bad { fill: var(--red); }
+  .infra-map-legend {
+    display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 8px;
+    font-family: var(--mono); font-size: 8.5px; color: var(--muted);
+  }
+  .infra-map-legend span::before { content: "■"; margin-right: 4px; color: var(--rule-strong); }
+  .infra-map-legend .ok::before { color: var(--green); }
+  .infra-map-legend .bad::before { color: var(--red); }
+  .infra-map-legend .cf::before { content: "◌"; color: var(--green); }
+  .infra-map-legend .primary::before { content: "▍"; color: var(--green); }
+  .map-detail {
+    min-height: 32px; margin-top: 6px; padding: 8px 2px 0;
+    border-top: 1px dashed var(--rule); font-family: var(--mono);
+  }
+  .map-detail-hint { font-size: 9px; color: var(--muted); }
+  .md-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 12px; }
+  .md-head b { font-weight: 700; }
+  .md-status {
+    font-size: 8px; text-transform: uppercase; letter-spacing: .07em;
+    padding: 1px 5px; border: 1px solid;
+  }
+  .md-status.ok { color: var(--green); border-color: var(--green); }
+  .md-status.bad { color: var(--red); border-color: var(--red); }
+  .md-grid {
+    display: grid; grid-template-columns: max-content 1fr max-content 1fr;
+    gap: 3px 12px; font-size: 9.5px; line-height: 1.4;
+  }
+  .md-grid .k {
+    color: var(--muted); text-transform: uppercase; letter-spacing: .05em;
+    white-space: nowrap;
+  }
+  .md-grid .v { color: var(--ink); overflow-wrap: anywhere; }
+  .md-grid .v.infra-bad { color: var(--red); }
+  .md-changes { margin-top: 5px; font-size: 9px; color: var(--red); }
+  .md-foot {
+    display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: 9px;
+  }
+  .md-foot a { color: var(--green); border-bottom: 1px solid currentColor; }
+  .infra-mix { margin-top: 12px; }
+  .mix-bar {
+    display: flex; height: 18px; border: 1px solid var(--rule-strong); overflow: hidden;
+  }
+  .mix-seg { display: block; height: 100%; min-width: 2px; }
+  .mix-seg.s0 { background: var(--green); }
+  .mix-seg.s1 { background: var(--ink); }
+  .mix-seg.s2 { background: var(--red); }
+  .mix-seg.s3 { background: #6d6d6d; }
+  .mix-seg.s4 { background: #9b9b9b; }
+  .mix-seg.s5 { background: #c4c4c4; }
+  .mix-legend {
+    display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px;
+    font-family: var(--mono); font-size: 8.5px; color: var(--muted);
+  }
+  .mix-legend i {
+    display: inline-block; width: 8px; height: 8px; margin-right: 4px;
+  }
 
   /* ------------------------------------------------------------- toast */
   .toast {
@@ -648,6 +765,7 @@
     .infra-stamp { margin-left: 0; width: 100%; }
     .infra-chain .infra-arrow { display: none; }
     .infra-table { font-size: 9.5px; }
+    .md-grid { grid-template-columns: max-content 1fr; }
   }
   /* ------------------------------------------------------- style swap */
   .m { display: none !important; }
@@ -1248,6 +1366,16 @@
     });
   }
 
+  function coverSrc(book) {
+    const base = book.cover_url || "";
+    if (!base) return "";
+    const file = (book.files || [])[0] || {};
+    const libgenId = file.libgen_id || "";
+    if (!libgenId) return base;
+    return base + (base.includes("?") ? "&" : "?") +
+      "libgen_id=" + encodeURIComponent(libgenId);
+  }
+
   function renderMetaChips() {
     const filters = readFilters();
     const chips = [];
@@ -1293,7 +1421,7 @@
     $("results").innerHTML = groups.map((group, index) => {
       const book = group.rep;
       const file = book.files?.[0];
-      const cover = book.cover_url || "";
+      const cover = coverSrc(book);
       const eyebrow = book.series || book.topic_name || "";
       const badges = [];
       for (const ext of group.extensions) {
@@ -1452,7 +1580,7 @@
 
   function renderBook(book) {
     const files = book.files || [];
-    const cover = book.cover_url || "";
+    const cover = coverSrc(book);
     const badges = [];
     for (const ext of book.extensions || []) {
       badges.push(`<span class="badge ext">${esc(ext)}</span>`);
@@ -1611,6 +1739,24 @@
     if (!value) return "—";
     try { return new Date(value).toLocaleString("ru-RU"); } catch { return String(value); }
   };
+  function transportName(kind) {
+    const names = {
+      "1000torrent": L("torrent ×1000 files", "торрент ×1000 файлов"),
+      http: "HTTP", ipfs: "IPFS", tor: "Tor", dc: "DC++",
+      ed2k: "eD2k", magnet: "magnet", torrent: "torrent",
+    };
+    return names[kind] || kind;
+  }
+  function stepHint(name) {
+    const hints = {
+      search: L("query → edition ids", "запрос → id изданий"),
+      metadata: L("edition and its files", "издание и его файлы"),
+      "ad page": L("ads stripped, key extracted", "реклама вырезается, ключ извлекается"),
+      key: L("307 redirect to the CDN", "307-редирект на CDN"),
+      cdn: L("bytes streamed by the service", "файл идёт через сервис"),
+    };
+    return hints[name] || "";
+  }
 
   function infraLoading() {
     return `<div class="infra-empty">${L(
@@ -1634,6 +1780,286 @@
         L("infra failed: ", "Не удалось получить данные: ") + error.message
       )}</div>`;
     }
+  }
+
+  function clipText(value, limit) {
+    const text = String(value ?? "");
+    return text.length > limit ? text.slice(0, Math.max(0, limit - 1)) + "…" : text;
+  }
+
+  function renderTopology(data) {
+    const mirrors = data.mirrors || [];
+    const chain = data.chain || {};
+    const steps = chain.steps || [];
+    const cdnStep = steps.find((step) => step.step === "cdn") || {};
+    const observed = chain.observed_cdn || [];
+    const cdnName = observed[0] || cdnStep.host || "CDN";
+    const primaryHost = (steps[0] || {}).host || "";
+    const healthyCount = mirrors.filter((mirror) => mirror.healthy).length;
+    const cloudflareCount = mirrors.filter((mirror) => mirror.cloudflare).length;
+    const maxLatency = Math.max(
+      1,
+      ...mirrors.map((mirror) => Number(mirror.latency_ms) || 0)
+    );
+    const edgeName = mirrors.some((mirror) => mirror.cloudflare)
+      ? L("Cloudflare edge", "Cloudflare edge")
+      : L("CDN / edge", "CDN / edge");
+    const W = 1040;
+    const top = 86;
+    const rowH = 68;
+    const gap = 12;
+    const cols = {
+      client: { x: 20, w: 168 },
+      service: { x: 224, w: 210 },
+      mirrors: { x: 500, w: 292 },
+      edge: { x: 852, w: 168 },
+    };
+    const count = Math.max(1, mirrors.length);
+    const stackH = count * rowH + (count - 1) * gap;
+    const cy = top + stackH / 2;
+    const height = top + stackH + 30;
+    const firstY = top + rowH / 2;
+    const lastY = top + (count - 1) * (rowH + gap) + rowH / 2;
+    const trunkIn = cols.mirrors.x - 26;
+    const trunkOut = cols.edge.x - 24;
+    const nodeH = 64;
+
+    const arrow = (d) =>
+      `<path class="map-arrow flow" d="${d}" marker-end="url(#map-arrowhead)"/>`;
+    const line = (d) => `<path class="map-arrow" d="${d}"/>`;
+    const node = (x, y, w, h, cls, title, lines) => `
+      <g class="map-node ${cls}">
+        <rect class="map-frame" x="${x}" y="${y}" width="${w}" height="${h}"/>
+        <text class="map-title" x="${x + 14}" y="${y + 20}">${esc(title)}</text>
+        ${lines.map((text, index) => `
+          <text class="map-sub" x="${x + 14}" y="${y + 36 + index * 13}">${esc(text)}</text>
+        `).join("")}
+      </g>`;
+
+    const mirrorNodes = mirrors.length
+      ? mirrors.map((mirror, index) => {
+          const y = top + index * (rowH + gap);
+          const tls = mirror.tls || {};
+          const tlsText = tls.error
+            ? "TLS error"
+            : tls.days_left != null
+              ? `TLS ${Math.round(tls.days_left)} d`
+              : "TLS ?";
+          const network = [mirror.ip || "no DNS", mirror.asn, mirror.country]
+            .filter(Boolean).join(" · ");
+          const edge = mirror.cloudflare ? "Cloudflare" : (mirror.server || "origin");
+          const latency = mirror.latency_ms != null ? `${mirror.latency_ms} ms` : "—";
+          const status = mirror.healthy
+            ? "online"
+            : `down${mirror.http_status ? " " + mirror.http_status : ""}`;
+          const isPrimary = Boolean(primaryHost) && mirror.host === primaryHost;
+          const classes = [
+            mirror.healthy ? "ok" : "bad",
+            mirror.cloudflare ? "cf" : "",
+            isPrimary ? "primary" : "",
+          ].filter(Boolean).join(" ");
+          const tooltip = [
+            mirror.host || mirror.base,
+            network,
+            `${tlsText} · ${edge} · ${latency} · ${status}`,
+            isPrimary ? L("primary mirror", "основное зеркало") : "",
+          ].filter(Boolean).join("\n");
+          const barWidth = mirror.latency_ms != null
+            ? Math.max(2, (Number(mirror.latency_ms) || 0) / maxLatency * (cols.mirrors.w - 28))
+            : 0;
+          const barClass = !mirror.healthy
+            ? "slow"
+            : (Number(mirror.latency_ms) || 0) <= 600
+              ? ""
+              : (Number(mirror.latency_ms) || 0) <= 1200 ? "mid" : "slow";
+          const barY = y + rowH - 9;
+          return `
+            <g class="map-node ${classes}" data-mirror-idx="${index}">
+              <title>${esc(tooltip)}</title>
+              <a href="${esc(mirror.base || "#")}" target="_blank" rel="noopener noreferrer">
+              <rect class="map-frame" x="${cols.mirrors.x}" y="${y}"
+                width="${cols.mirrors.w}" height="${rowH}"/>
+              ${isPrimary
+                ? `<rect class="map-primary-bar" x="${cols.mirrors.x + 1}" y="${y + 1}"
+                     width="3" height="${rowH - 2}"/>`
+                : ""}
+              <circle class="map-dot ${mirror.healthy ? "" : "bad"}"
+                cx="${cols.mirrors.x + 14}" cy="${y + 18}" r="4"/>
+              <text class="map-title" x="${cols.mirrors.x + 26}" y="${y + 22}">${
+                esc(clipText(mirror.host || mirror.base, 34))
+              }</text>
+              <text class="map-sub" x="${cols.mirrors.x + 14}" y="${y + 38}">${
+                esc(clipText(network, 48))
+              }</text>
+              <text class="map-sub" x="${cols.mirrors.x + 14}" y="${y + 51}">${
+                esc(clipText(`${tlsText} · ${edge} · ${latency} · ${status}`, 48))
+              }</text>
+              ${mirror.latency_ms != null ? `
+              <rect class="map-lat-track" x="${cols.mirrors.x + 14}" y="${barY}"
+                width="${cols.mirrors.w - 28}" height="3"/>
+              <rect class="map-lat-fill ${barClass}" x="${cols.mirrors.x + 14}" y="${barY}"
+                width="${barWidth.toFixed(1)}" height="3"/>` : ""}
+              </a>
+            </g>`;
+        }).join("")
+      : node(cols.mirrors.x, top, cols.mirrors.w, rowH, "bad",
+          L("no mirrors", "нет зеркал"),
+          [L("check LIBGEN_MIRRORS", "проверьте LIBGEN_MIRRORS")]);
+
+    const inFan = mirrors.length
+      ? [
+          arrow(`M${cols.client.x + cols.client.w} ${cy} H${cols.service.x}`),
+          arrow(`M${cols.service.x + cols.service.w} ${cy} H${trunkIn}`),
+          line(`M${trunkIn} ${firstY} V${lastY}`),
+          ...mirrors.map((_, index) => arrow(
+            `M${trunkIn} ${top + index * (rowH + gap) + rowH / 2} H${cols.mirrors.x}`
+          )),
+        ].join("")
+      : "";
+    const outFan = mirrors.length
+      ? [
+          ...mirrors.map((_, index) => arrow(
+            `M${cols.mirrors.x + cols.mirrors.w} ${
+              top + index * (rowH + gap) + rowH / 2
+            } H${trunkOut}`
+          )),
+          line(`M${trunkOut} ${firstY} V${lastY}`),
+          arrow(`M${trunkOut} ${cy} H${cols.edge.x}`),
+        ].join("")
+      : "";
+
+    const nodeY = cy - nodeH / 2;
+    return `
+      <div class="infra-map">
+        <div class="infra-map-head">
+          <span>${L("primary", "основное")}: <b>${esc(primaryHost || "—")}</b></span>
+          <span><b>${healthyCount}</b>/${mirrors.length} ${L("online", "online")}</span>
+          <span><b>${cloudflareCount}</b> ${L("via Cloudflare", "через Cloudflare")}</span>
+          <span><b>${mirrors.length - cloudflareCount}</b> ${L("direct origin", "напрямую с origin")}</span>
+        </div>
+        <svg viewBox="0 0 ${W} ${height}" role="img"
+          aria-label="${esc(L("Libgen infrastructure map", "Карта инфраструктуры Libgen"))}">
+          <defs>
+            <marker id="map-arrowhead" viewBox="0 0 10 10" refX="9" refY="5"
+              markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="var(--rule-strong)"/>
+            </marker>
+          </defs>
+          <text class="map-col" x="${cols.client.x}" y="30">${L("you", "вы")}</text>
+          <text class="map-col" x="${cols.service.x}" y="30">${L("local service", "локальный сервис")}</text>
+          <text class="map-col" x="${cols.mirrors.x}" y="30">${
+            L("libgen mirrors", "зеркала libgen")
+          } [${mirrors.length}]</text>
+          <text class="map-col" x="${cols.edge.x}" y="30">${L("delivery", "доставка")}</text>
+          ${mirrors.length ? `
+          <text class="map-arrow-label" x="${trunkIn + 4}" y="${top - 12}">${
+            L("search · metadata · ads", "поиск · метаданные · ads")
+          }</text>
+          <text class="map-arrow-label" x="${trunkOut + 4}" y="${top - 12}">${
+            L("get.php → 307 → CDN", "get.php → 307 → CDN")
+          }</text>` : ""}
+          ${inFan}
+          ${outFan}
+          ${node(cols.client.x, nodeY, cols.client.w, nodeH, "",
+            L("browser / CLI", "браузер / CLI"),
+            ["localhost", L("no ads, no trackers", "без рекламы и трекеров")])}
+          ${node(cols.service.x, nodeY, cols.service.w, nodeH, "",
+            "libgen-service",
+            [L("cache · parser · downloader", "кеш · парсер · загрузчик"), ":8765"])}
+          ${mirrorNodes}
+          ${node(cols.edge.x, cy - 32, cols.edge.w, 64, "",
+            edgeName,
+            [clipText(cdnName, 22), observed.length > 1
+              ? `+${observed.length - 1} ${L("hosts", "хостов")}`
+              : L("file bytes", "байты файла")])}
+        </svg>
+        <div class="infra-map-legend">
+          <span class="ok">${L("online", "online")}</span>
+          <span class="bad">${L("down / TLS error", "down / ошибка TLS")}</span>
+          <span class="cf">${L("Cloudflare edge", "Cloudflare edge")}</span>
+          <span class="primary">${L("primary mirror", "основное зеркало")}</span>
+          <span>${L("hover a node for details", "наведите на узел для деталей")}</span>
+        </div>
+        <div class="map-detail" id="map-detail" aria-live="polite">
+          ${mirrors.length
+            ? renderMirrorDetail(mirrors[0], 0)
+            : `<div class="map-detail-hint">${L(
+              "no mirrors to inspect",
+              "зеркал нет — нечего показывать"
+            )}</div>`}
+        </div>
+      </div>`;
+  }
+
+  function renderMirrorDetail(mirror, index) {
+    const tls = mirror.tls || {};
+    const status = mirror.healthy
+      ? `<span class="md-status ok">online</span>`
+      : `<span class="md-status bad">${esc(mirror.http_status || "down")}</span>`;
+    const tlsText = tls.error
+      ? tls.error
+      : [
+          tls.issuer,
+          tls.not_after ? fmtTime(tls.not_after) : null,
+          tls.days_left != null ? `${Math.round(tls.days_left)} d` : null,
+        ].filter(Boolean).join(" · ") || "—";
+    const ips = (mirror.ips && mirror.ips.length ? mirror.ips : [mirror.ip])
+      .filter(Boolean).join(", ") || "—";
+    const geo = [mirror.country, mirror.city].filter(Boolean).join(" / ") || "—";
+    const asn = [mirror.asn, mirror.org].filter(Boolean).join(" · ") || "—";
+    const changes = (mirror.changes || []).join(" · ");
+    const tlsWarn = Boolean(tls.error)
+      || (tls.days_left != null && Number(tls.days_left) <= 30);
+    return `
+      <div class="md-head">
+        <b>${esc(mirror.host || mirror.base)}</b>${status}
+        <span class="infra-sub">#${index + 1}</span>
+      </div>
+      <div class="md-grid">
+        <span class="k">IP</span><span class="v">${esc(ips)}</span>
+        <span class="k">ASN</span><span class="v">${esc(asn)}</span>
+        <span class="k">${L("geo", "Гео")}</span><span class="v">${esc(geo)}</span>
+        <span class="k">${L("front", "Фронт")}</span><span class="v">${esc(
+          mirror.cloudflare ? "Cloudflare" : (mirror.server || "origin")
+        )}</span>
+        <span class="k">TLS</span><span class="v${tlsWarn ? " infra-bad" : ""}">${esc(tlsText)}</span>
+        <span class="k">${L("latency", "Латентность")}</span><span class="v">${
+          mirror.latency_ms != null ? esc(mirror.latency_ms + " ms") : "—"
+        }</span>
+      </div>
+      ${changes ? `<div class="md-changes">${esc(changes)}</div>` : ""}
+      <div class="md-foot">
+        <a href="${esc(mirror.base || "#")}" target="_blank" rel="noopener noreferrer">${
+          L("open", "открыть")
+        } ${esc(mirror.host || "")} ↗</a>
+        ${mirror.http_error ? `<span class="infra-bad">${esc(mirror.http_error)}</span>` : ""}
+      </div>`;
+  }
+
+  function renderTransportMix(transports) {
+    if (!transports || transports.error) return "";
+    const totals = transports.totals || {};
+    const active = transports.active || {};
+    const entries = Object.entries(totals)
+      .filter(([, count]) => Number(count) > 0)
+      .sort((a, b) => Number(b[1]) - Number(a[1]));
+    const total = entries.reduce((sum, [, count]) => sum + Number(count), 0);
+    if (!total) return "";
+    const segments = entries.map(([kind, count], index) => `
+      <span class="mix-seg s${index % 6}"
+        style="width:${(Number(count) / total * 100).toFixed(2)}%"
+        title="${esc(`${transportName(kind)}: ${count} (${active[kind] || 0} ${L("active", "активно")})`)}"></span>
+    `).join("");
+    const legend = entries.map(([kind, count], index) => `
+      <span><i class="mix-seg s${index % 6}"></i>${esc(transportName(kind))}
+        <b>${esc(count)}</b> · ${esc(active[kind] || 0)} ${L("active", "активно")}</span>
+    `).join("");
+    return `
+      <div class="infra-mix">
+        <div class="mix-bar" role="img"
+          aria-label="${esc(L("distribution channels", "каналы дистрибуции"))}">${segments}</div>
+        <div class="mix-legend">${legend}</div>
+      </div>`;
   }
 
   function renderInfra(data) {
@@ -1691,16 +2117,14 @@
     const chain = data.chain || { steps: [] };
     const chainHtml = (chain.steps || []).map((step, index) => `
       ${index ? '<span class="infra-arrow" aria-hidden="true">→</span>' : ""}
-      <div class="infra-step">
+      <div class="infra-step${step.step === "ad page" ? " clean" : ""}">
+        <span class="num">${String(index + 1).padStart(2, "0")}</span>
         <b>${esc(step.step)}</b>
-        <span>${esc(step.host)}<br>${esc(step.detail)}</span>
+        <span class="host">${esc(step.host)}</span>
+        <span>${esc(step.detail)}</span>
+        <span class="hint">${esc(stepHint(step.step))}</span>
       </div>`).join("");
 
-    const TRANSPORT_NAMES = {
-      "1000torrent": L("torrent ×1000 files", "торрент ×1000 файлов"),
-      http: "HTTP", ipfs: "IPFS", tor: "Tor", dc: "DC++",
-      ed2k: "eD2k", magnet: "magnet", torrent: "torrent",
-    };
     const transports = data.transports;
     let transportsHtml;
     if (!transports) {
@@ -1723,7 +2147,7 @@
       const kinds = Object.keys(totals).sort((a, b) => (totals[b] || 0) - (totals[a] || 0));
       const trows = kinds.map((kind) => `
         <tr>
-          <td class="infra-host">${esc(TRANSPORT_NAMES[kind] || kind)}</td>
+          <td class="infra-host">${esc(transportName(kind))}</td>
           <td class="infra-num">${esc(totals[kind])}</td>
           <td class="infra-num">${esc(active[kind] || 0)}</td>
           <td>${esc((bySection[kind] || []).join(", ") || "—")}</td>
@@ -1742,7 +2166,7 @@
               )}</span></span>
             </li>`).join("");
           return `<div class="infra-section">
-            <h3 class="infra-section-title">${esc(TRANSPORT_NAMES[kind] || kind)}
+            <h3 class="infra-section-title">${esc(transportName(kind))}
               <span class="count">[${gateways[kind].length}]</span></h3>
             <ul class="infra-warnings">${items}</ul>
           </div>`;
@@ -1811,6 +2235,12 @@
       </div>
 
       <div class="infra-section">
+        <h3 class="infra-section-title">${L("infrastructure map", "Карта инфраструктуры")}</h3>
+        ${renderTopology(data)}
+        ${renderTransportMix(transports)}
+      </div>
+
+      <div class="infra-section">
         <h3 class="infra-section-title">${L("mirrors", "Зеркала")}
           <span class="count">[${mirrors.length}]</span></h3>
         <div class="infra-scroll"><table class="infra-table">
@@ -1871,6 +2301,23 @@
   $("infra").addEventListener("click", (event) => {
     if (event.target === $("infra")) $("infra").close();
   });
+
+  // Show full mirror details when a node on the infrastructure map is
+  // hovered or focused.  The listener lives on the dialog body, which is not
+  // replaced when the map is re-rendered.
+  function showMapDetail(event) {
+    const node = event.target.closest?.("[data-mirror-idx]");
+    if (!node) return;
+    const detail = $("map-detail");
+    const index = Number(node.getAttribute("data-mirror-idx"));
+    if (!detail || detail.dataset.idx === String(index)) return;
+    const mirror = (state.lastInfra?.mirrors || [])[index];
+    if (!mirror) return;
+    detail.dataset.idx = String(index);
+    detail.innerHTML = renderMirrorDetail(mirror, index);
+  }
+  $("i-body").addEventListener("pointerover", showMapDetail);
+  $("i-body").addEventListener("focusin", showMapDetail);
 
   // ------------------------------------------------------------------ boot
   applyStyleText();

@@ -42,6 +42,32 @@ def test_cli_get_downloads(api: LibgenAPI, payload_md5: str, tmp_path: Path, cap
     assert files[0].stat().st_size > 0
 
 
+def test_cli_get_wires_progress_callback(
+    api: LibgenAPI, tmp_path: Path, monkeypatch, capsys
+):
+    captured = {}
+
+    def fake_download(md5, destination, *, verify=True, progress=None):
+        captured["progress"] = progress
+        captured["verify"] = verify
+        return {
+            "path": str(tmp_path / "out.pdf"),
+            "filename": "out.pdf",
+            "size": 10,
+            "md5": md5,
+            "verified": verify,
+        }
+
+    monkeypatch.setattr(api, "download_to", fake_download)
+    args = build_parser().parse_args(
+        ["get", "a" * 32, "-o", str(tmp_path / "out.pdf")]
+    )
+    assert cmd_get(args, api) == 0
+    assert captured["verify"] is True
+    assert callable(captured["progress"])
+    assert "Saved:" in capsys.readouterr().out
+
+
 def test_cli_requires_subcommand():
     import pytest
 

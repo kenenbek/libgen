@@ -72,6 +72,12 @@ def test_index_page_is_served(base_url: str):
     assert "/api/search" in body
     assert "googleapis" not in body
     assert "doubleclick" not in body
+    # The infrastructure dialog ships a topology map and transport mix.
+    assert "renderTopology" in body
+    assert "infra-map" in body
+    assert "renderTransportMix" in body
+    assert "renderMirrorDetail" in body
+    assert "map-detail" in body
 
 
 def test_search_endpoint(base_url: str):
@@ -127,6 +133,35 @@ def test_download_missing_file_returns_html_page(
     body = excinfo.value.read().decode()
     assert "Файл недоступен" in body
     assert '"error"' not in body
+
+
+def test_dead_file_page_links_isbn_from_list(
+    base_url: str, api: LibgenAPI, payload_md5: str, monkeypatch
+):
+    api.client.missing_file = True
+    monkeypatch.setattr(
+        api,
+        "file",
+        lambda md5: {
+            "editions": [
+                {"title": "Python Essentials 1", "isbn": ["9798987762202"]}
+            ]
+        },
+    )
+    url = base_url + "/api/download/" + payload_md5
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        urllib.request.urlopen(url, timeout=10)
+    assert excinfo.value.code == 404
+    body = excinfo.value.read().decode()
+    assert "Файл недоступен" in body
+    assert "identifier%3A9798987762202" in body
+
+
+def test_availability_endpoint(base_url: str, payload_md5: str):
+    status, _, data = get_json(base_url + "/api/availability/" + payload_md5)
+    assert status == 200
+    assert data["status"] == "ok"
+    assert data["size"] == len(DOWNLOAD_PAYLOAD)
 
 
 def test_download_rejects_bad_md5(base_url: str):

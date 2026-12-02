@@ -665,6 +665,13 @@ class InfraMonitor:
         if self._thread:
             self._thread.join(timeout=2)
 
+    def close(self) -> None:
+        self.stop()
+        try:
+            self._session.close()
+        except Exception:  # noqa: BLE001 - shutdown must stay clean
+            pass
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:

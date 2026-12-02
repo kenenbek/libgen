@@ -11,7 +11,6 @@ Design goals:
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import threading
 import time
@@ -33,9 +32,8 @@ from .errors import (
     NotFound,
 )
 from .http import HttpClient, strip_bom
-from .models import EXT_PRIORITY, Book, BookFile, SearchResult, human_size, language_name
+from .models import EXT_PRIORITY, Book, BookFile, SearchResult, human_size
 from .parsers import (
-    parse_batch_ids,
     parse_batch_result,
     parse_content_disposition,
     parse_download_key,
@@ -43,7 +41,6 @@ from .parsers import (
     parse_file_id,
     parse_json,
     parse_search_rows,
-    parse_size,
     sanitize_filename,
 )
 
@@ -58,6 +55,10 @@ FILE_FIELDS = (
 SEARCH_MODES = {"auto", "isbn", "md5", "doi", "edonkey"}
 SORTS = {"relevance", "year_desc", "year_asc", "title", "size_desc", "added_desc"}
 TOPIC_CODES = {"l", "f", "c", "m", "a", "s", "r", "w"}
+# Libgen's batch endpoint returns at most ~100 ids, but mirrors occasionally
+# send more.  Reading them all keeps filtering, sorting and paging consistent
+# across the whole result set instead of just the first batch.
+MAX_SCAN_IDS = 300
 
 
 @dataclass
@@ -237,13 +238,19 @@ class LibgenAPI:
             for e in (ext if isinstance(ext, list) else _split_list(ext))
         }
         language = (lang or "").strip().lower()
-        page = max(1, int(page or 1))
-        per_page = min(100, max(1, int(per_page or 20)))
+        try:
+            page = max(1, int(page or 1))
+            per_page = min(100, max(1, int(per_page or 20)))
+            year_from = int(year_from) if year_from not in (None, "") else None
+            year_to = int(year_to) if year_to not in (None, "") else None
+        except (TypeError, ValueError):
+            raise InvalidInput(
+                "'page', 'per_page', 'year_from' and 'year_to' must be integers"
+            ) from None
 
         started = time.monotonic()
         ids, total, ids_cached, rows = self._search_ids(query, mode, topic)
 
-        need = page * per_page
         collected: list[Book] = []
         if rows:
             # The batch endpoint was unavailable; the classic HTML table
@@ -256,7 +263,8 @@ class LibgenAPI:
             ]
         else:
             position = 0
-            while position < len(ids) and len(collected) < need and position < 800:
+            limit = min(len(ids), MAX_SCAN_IDS)
+            while position < limit:
                 batch = ids[position : position + 60]
                 position += 60
                 try:
@@ -300,9 +308,10 @@ class LibgenAPI:
         self, query: str, mode: str, topic: str
     ) -> tuple[list[str], int, bool, list[dict[str, Any]]]:
         cache_key = f"ids:{mode}:{topic}:{query.lower()}"
+        rows_key = f"htmlrows:{mode}:{topic}:{query.lower()}"
         cached = self.cache.get(cache_key)
-        if cached and isinstance(cached.get("ids"), list):
-            rows = self.cache.get(f"htmlrows:{query.lower()}") or []
+        if isinstance(cached, dict) and isinstance(cached.get("ids"), list):
+            rows = self.cache.get(rows_key) or []
             return (
                 [str(i) for i in cached["ids"]],
                 int(cached.get("total", 0)),
@@ -354,7 +363,7 @@ class LibgenAPI:
                 ]
                 rows = file_rows
                 self.cache.set(
-                    f"htmlrows:{query.lower()}",
+                    rows_key,
                     rows,
                     ttl=min(300, self.settings.cache_ttl),
                 )
@@ -456,7 +465,7 @@ class LibgenAPI:
 
     # --------------------------------------------------------------- metadata
     def _load_books(self, ids: list[str], mode: str) -> list[Book]:
-        if mode == "md5":
+        if mode in {"md5", "edonkey"}:
             return self._load_books_from_files(ids)
         editions = self._editions(ids)
         file_ids: list[str] = []
@@ -649,7 +658,14 @@ class LibgenAPI:
             year=str(edition.get("year") or "").strip(),
             language=add_value("101"),
             pages=pages,
-            isbn=[x for x in re.split(r"[;,\s]+", add_value("505")) if x],
+            isbn=list(
+                dict.fromkeys(
+                    value
+                    for raw in add_values("505")
+                    for value in re.split(r"[;,\s]+", raw)
+                    if value
+                )
+            ),
             doi=str(edition.get("doi") or "").strip(),
             description=add_value("996"),
             toc=add_value("995"),
@@ -661,10 +677,10 @@ class LibgenAPI:
 
     def _book_from_row(self, row: dict[str, Any]) -> Book:
         """Build a result card from a parsed HTML search row."""
-        cover_bucket = ""
+        cover_id = ""
         match = re.search(r"/covers/(\d+)/", str(row.get("cover_url") or ""))
         if match:
-            cover_bucket = match.group(1)
+            cover_id = match.group(1)
         return Book(
             edition_id=str(row.get("edition_id") or ""),
             title=str(row.get("title") or ""),
@@ -687,7 +703,7 @@ class LibgenAPI:
                     pages=int(row.get("pages") or 0),
                     topic=str(row.get("topic") or ""),
                     edition_id=str(row.get("edition_id") or ""),
-                    libgen_id=cover_bucket,
+                    libgen_id=cover_id,
                 )
             ],
         )
@@ -956,7 +972,19 @@ class LibgenAPI:
                 content_type = (response.headers.get("Content-Type") or "").lower()
                 ok = response.status_code < 400 and "text/html" not in content_type
                 result["status"] = "ok" if ok else "unknown"
-                result["size"] = int(response.headers.get("Content-Length") or 0)
+                size = 0
+                content_range = response.headers.get("Content-Range") or ""
+                if "/" in content_range:
+                    try:
+                        size = int(content_range.rsplit("/", 1)[-1])
+                    except ValueError:
+                        size = 0
+                if not size:
+                    try:
+                        size = int(response.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        size = 0
+                result["size"] = size
             finally:
                 response.close()
         except FileUnavailable:
@@ -992,7 +1020,10 @@ class LibgenAPI:
     ) -> dict[str, Any]:
         md5 = self._validate_md5(md5)
         destination = Path(destination).expanduser()
-        if destination.suffix:
+        if destination.is_dir():
+            target_dir = destination
+            requested_name = ""
+        elif destination.exists() or destination.suffix:
             target_dir = destination.parent
             requested_name = destination.name
         else:

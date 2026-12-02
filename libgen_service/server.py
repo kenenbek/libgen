@@ -53,7 +53,11 @@ class LibgenServer(ThreadingHTTPServer):
         monitor = self.infra
         if monitor is not None:
             try:
-                monitor.stop()
+                close = getattr(monitor, "close", None)
+                if callable(close):
+                    close()
+                else:
+                    monitor.stop()
             except Exception:  # noqa: BLE001 - shutdown must stay clean
                 pass
         super().server_close()
@@ -334,9 +338,12 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
         except LibgenError:
             info = {}
         book = ((info.get("editions") or [{}])[0]) if info else {}
+        raw_isbn = book.get("isbn") or []
+        if isinstance(raw_isbn, str):
+            raw_isbn = re.split(r"[;,\s]+", raw_isbn)
         isbn = ""
-        for value in (book.get("isbn") or "").replace(",", " ").split():
-            digits = "".join(ch for ch in value if ch.isdigit() or ch in "Xx")
+        for value in raw_isbn:
+            digits = "".join(ch for ch in str(value) if ch.isdigit() or ch in "Xx")
             if len(digits) in (10, 13):
                 isbn = digits
                 break

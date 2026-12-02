@@ -12,6 +12,7 @@ from libgen_service.errors import (
     InvalidInput,
     NotFound,
 )
+from libgen_service.models import Book
 from tests.conftest import DOWNLOAD_PAYLOAD, FakeClient
 
 HARRY_MD5 = "184c16eae281bf2ebea72eb6d7aa6f6d"
@@ -64,11 +65,42 @@ def test_search_sorting_by_title(api: LibgenAPI):
     assert titles == sorted(titles, key=str.casefold)
 
 
+def test_search_sorts_across_all_batches(api: LibgenAPI, monkeypatch):
+    ids = [str(index) for index in range(70)]
+
+    def fake_search_ids(query, mode, topic):
+        return ids, len(ids), False, []
+
+    def fake_load_books(batch, mode):
+        return [
+            Book(
+                edition_id=edition_id,
+                title=f"Book {edition_id}",
+                year=str(2000 + int(edition_id)),
+            )
+            for edition_id in batch
+        ]
+
+    monkeypatch.setattr(api, "_search_ids", fake_search_ids)
+    monkeypatch.setattr(api, "_load_books", fake_load_books)
+    result = api.search("anything", sort="year_desc", per_page=1)
+    assert result.found == 70
+    assert result.items[0].year == "2069"
+
+
 def test_search_by_md5(api: LibgenAPI):
     result = api.search(PYTHON_MD5)
     assert result.mode == "md5"
     assert result.items
     assert result.items[0].title.startswith("Python Essentials 1")
+
+
+def test_search_by_edonkey_uses_file_records(api: LibgenAPI):
+    result = api.search("ed2k://|file|python.pdf|123|abc|/", mode="edonkey")
+    assert result.mode == "edonkey"
+    titles = {book.title for book in result.items}
+    assert any(title.startswith("Python Essentials 1") for title in titles)
+    assert any("Harry Potter" in title for title in titles)
 
 
 def test_search_isbn_follows_edition_fallback(api: LibgenAPI):
@@ -91,6 +123,10 @@ def test_search_validation(api: LibgenAPI):
         api.search("x", topic="nope")
     with pytest.raises(InvalidInput):
         api.search("x", sort="nope")
+    with pytest.raises(InvalidInput):
+        api.search("x", page="abc")
+    with pytest.raises(InvalidInput):
+        api.search("x", year_from="abc")
 
 
 def test_book_details(api: LibgenAPI):
@@ -146,6 +182,26 @@ def test_resolve_skips_ad_page(api: LibgenAPI):
     # cached on the second call
     again = api.resolve(HARRY_MD5)
     assert again["url"] == info["url"]
+
+
+def test_availability_probe_is_cached(
+    api: LibgenAPI, fake_client: FakeClient
+):
+    data = api.check_availability(HARRY_MD5)
+    assert data["status"] == "ok"
+    assert data["size"] == len(DOWNLOAD_PAYLOAD)
+    again = api.check_availability(HARRY_MD5)
+    assert again["status"] == "ok"
+    get_calls = [r for r in fake_client.requests if "get.php" in r[1]]
+    assert len(get_calls) == 1
+
+
+def test_availability_reports_missing_file(
+    api: LibgenAPI, fake_client: FakeClient
+):
+    fake_client.missing_file = True
+    data = api.check_availability(HARRY_MD5)
+    assert data["status"] == "missing"
 
 
 def test_download_verifies_md5(api: LibgenAPI, payload_md5: str, tmp_path: Path):

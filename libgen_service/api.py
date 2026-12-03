@@ -45,6 +45,21 @@ from .parsers import (
 )
 
 MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
+
+
+def parse_content_range(value: str | None) -> tuple[int, int, int]:
+    """Return ``(start, end, total)`` from a ``Content-Range`` header.
+
+    ``total`` is zero when the server sends ``*``.  A missing or malformed
+    header yields ``(0, 0, 0)``.
+    """
+    match = CONTENT_RANGE_RE.match((value or "").strip())
+    if not match:
+        return 0, 0, 0
+    total = 0 if match.group(3) == "*" else int(match.group(3))
+    return int(match.group(1)), int(match.group(2)), total
+
 EDITION_FIELDS = (
     "title,author,series_name,publisher,year,pages,cover_exists,cover_url,"
     "libgen_topic,type,doi,commentary,edition,title_add"
@@ -67,6 +82,7 @@ class DownloadStream:
     size: int
     content_type: str
     _response: Any
+    offset: int = 0
 
     def chunks(self, size: int = 65536) -> Iterator[bytes]:
         for chunk in self._response.iter_content(chunk_size=size):
@@ -847,10 +863,20 @@ class LibgenAPI:
             return info
 
     @contextmanager
-    def open_download(self, md5: str) -> Iterator[DownloadStream]:
+    def open_download(
+        self, md5: str, *, offset: int = 0
+    ) -> Iterator[DownloadStream]:
+        """Open the CDN stream, optionally resuming from ``offset`` bytes.
+
+        When the mirror honours ``Range`` the returned stream starts at
+        ``offset`` and ``size`` is the full file size.  When it ignores Range
+        (``200`` instead of ``206``) the stream starts at zero and
+        ``stream.offset`` is ``0``, so callers can restart cleanly.
+        """
         md5 = self._validate_md5(md5)
         self._note("download_attempts")
         errors: list[str] = []
+        offset = max(0, int(offset))
         for attempt in range(3):
             try:
                 info = self.resolve(md5, force=attempt > 0)
@@ -863,14 +889,17 @@ class LibgenAPI:
             except LibgenError as exc:
                 errors.append(str(exc))
                 continue
+            request_headers = {
+                "Referer": info.get("ads_url") or "https://libgen.li/",
+                "Accept": "*/*",
+            }
+            if offset > 0:
+                request_headers["Range"] = f"bytes={offset}-"
             try:
                 response = self.client.request(
                     "GET",
                     info["url"],
-                    headers={
-                        "Referer": info.get("ads_url") or "https://libgen.li/",
-                        "Accept": "*/*",
-                    },
+                    headers=request_headers,
                     stream=True,
                     allow_redirects=True,
                     timeout=max(60.0, self.settings.timeout),
@@ -885,6 +914,15 @@ class LibgenAPI:
                 continue
             except LibgenError as exc:
                 errors.append(str(exc))
+                self.cache.delete(f"dl:{md5}")
+                continue
+
+            if getattr(response, "status_code", 200) == 416:
+                # The partial file is already at (or past) the end.  Drop the
+                # Range header and let the caller verify/truncate its part.
+                response.close()
+                errors.append("mirror could not resume the partial file")
+                offset = 0
                 self.cache.delete(f"dl:{md5}")
                 continue
 
@@ -912,15 +950,35 @@ class LibgenAPI:
             if not filename:
                 filename = self._fallback_filename(md5)
             try:
-                size = int(response.headers.get("Content-Length") or 0)
+                content_length = int(response.headers.get("Content-Length") or 0)
             except ValueError:
-                size = 0
+                content_length = 0
+
+            start, _end, total = parse_content_range(
+                response.headers.get("Content-Range")
+            )
+            status = getattr(response, "status_code", 200)
+            if status == 206 and total:
+                if offset and start != offset:
+                    response.close()
+                    errors.append(
+                        f"mirror resumed at {start} bytes instead of {offset}"
+                    )
+                    self.cache.delete(f"dl:{md5}")
+                    continue
+                effective_offset = start
+                size = total
+            else:
+                # A 200 means the mirror ignored Range and sent the full file.
+                effective_offset = 0
+                size = content_length
 
             stream = DownloadStream(
                 filename=sanitize_filename(filename, fallback=f"{md5}"),
                 size=size,
                 content_type=content_type or "application/octet-stream",
                 _response=response,
+                offset=effective_offset,
             )
             cdn_host = urlparse(getattr(response, "url", "") or "").hostname
             self.note_download_ok(md5, cdn_host)
@@ -1017,7 +1075,17 @@ class LibgenAPI:
         *,
         verify: bool = True,
         progress: Any = None,
+        resume: bool = False,
+        attempts: int = 1,
+        on_retry: Any = None,
     ) -> dict[str, Any]:
+        """Download a file, optionally resuming and retrying on drops.
+
+        With ``resume=True`` the partial payload is kept in a hidden
+        ``.name.part`` file.  A later call (even after a restart) asks the CDN
+        for the remaining bytes with a ``Range`` header.  Failed attempts are
+        retried with backoff while keeping the bytes already received.
+        """
         md5 = self._validate_md5(md5)
         destination = Path(destination).expanduser()
         if destination.is_dir():
@@ -1031,35 +1099,163 @@ class LibgenAPI:
             requested_name = ""
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        with self.open_download(md5) as stream:
-            filename = sanitize_filename(requested_name or stream.filename)
-            path = self._unique_path(target_dir / filename)
-            part = path.with_name(path.name + ".part")
-            digest = hashlib.md5()
-            written = 0
-            try:
-                with part.open("wb") as handle:
-                    for chunk in stream.chunks():
-                        handle.write(chunk)
-                        digest.update(chunk)
-                        written += len(chunk)
-                        if progress is not None:
-                            progress(written, stream.size)
-                if verify and digest.hexdigest().lower() != md5:
-                    raise DownloadError(
-                        "Downloaded file is corrupted (MD5 mismatch)"
-                    )
+        part: Path | None = None
+        offset = 0
+        if resume:
+            safe_requested = sanitize_filename(requested_name) if requested_name else ""
+            part = target_dir / (
+                f".{safe_requested}.part" if safe_requested else f".{md5}.part"
+            )
+            if part.exists():
+                offset = part.stat().st_size
+            if offset and verify and self._md5_of_file(part) == md5:
+                filename = sanitize_filename(
+                    requested_name or self._fallback_filename(md5)
+                )
+                path = self._unique_path(target_dir / filename)
                 part.replace(path)
-            except BaseException:
+                if progress is not None:
+                    progress(offset, offset)
+                return {
+                    "path": str(path),
+                    "filename": path.name,
+                    "size": offset,
+                    "md5": md5,
+                    "verified": True,
+                    "resumed": True,
+                }
+
+        path: Path | None = None
+        digest: Any = None
+        written = offset
+        total = 0
+        last_error: Exception | None = None
+        tries = max(1, int(attempts))
+        for attempt in range(tries):
+            if part is not None and offset == 0:
                 part.unlink(missing_ok=True)
+            try:
+                with self.open_download(md5, offset=offset) as stream:
+                    filename = sanitize_filename(requested_name or stream.filename)
+                    if path is None:
+                        path = self._unique_path(target_dir / filename)
+                    if part is None:
+                        part = path.with_name(path.name + ".part")
+                    total = stream.size or total
+
+                    if stream.offset <= 0:
+                        # The mirror ignored Range; start the file over.
+                        offset = 0
+                        written = 0
+                        digest = hashlib.md5()
+                        part.unlink(missing_ok=True)
+                        mode = "wb"
+                    else:
+                        mode = "ab"
+                        if digest is None:
+                            digest = hashlib.md5()
+                            written = 0
+                            with part.open("rb") as handle:
+                                while True:
+                                    block = handle.read(1024 * 1024)
+                                    if not block:
+                                        break
+                                    digest.update(block)
+                                    written += len(block)
+                        offset = written
+
+                    if progress is not None:
+                        progress(written, total or written)
+                    with part.open(mode) as handle:
+                        for chunk in stream.chunks():
+                            handle.write(chunk)
+                            digest.update(chunk)
+                            written += len(chunk)
+                            if progress is not None:
+                                progress(written, total or written)
+
+                    if verify and digest.hexdigest().lower() != md5:
+                        raise DownloadError(
+                            "Downloaded file is corrupted (MD5 mismatch)"
+                        )
+                    part.replace(path)
+                    if progress is not None:
+                        progress(written, total or written)
+                    return {
+                        "path": str(path),
+                        "filename": path.name,
+                        "size": written,
+                        "md5": md5,
+                        "verified": bool(verify),
+                        "resumed": bool(resume and offset),
+                    }
+            except FileUnavailable:
+                if part is not None:
+                    part.unlink(missing_ok=True)
                 raise
-        return {
-            "path": str(path),
-            "filename": path.name,
-            "size": written,
-            "md5": md5,
-            "verified": bool(verify),
-        }
+            except (LibgenError, OSError) as exc:
+                last_error = exc
+                if isinstance(exc, DownloadError) and "MD5 mismatch" in str(exc):
+                    # A complete but corrupt payload must not be appended to.
+                    if part is not None:
+                        part.unlink(missing_ok=True)
+                    offset = 0
+                    written = 0
+                    digest = None
+                elif part is not None and part.exists():
+                    actual = part.stat().st_size
+                    if total and actual > total:
+                        part.unlink(missing_ok=True)
+                        actual = 0
+                    offset = actual
+                    written = actual
+                    digest = None
+                else:
+                    offset = 0
+                    written = 0
+                    digest = None
+                if attempt + 1 >= tries:
+                    break
+                delay = min(30, 2 ** attempt)
+                if on_retry is not None:
+                    on_retry(attempt + 1, str(exc), delay)
+                time.sleep(delay)
+
+        if resume and verify and part is not None and part.exists():
+            if self._md5_of_file(part) == md5:
+                filename = sanitize_filename(
+                    requested_name or self._fallback_filename(md5)
+                )
+                path = path or self._unique_path(target_dir / filename)
+                part.replace(path)
+                return {
+                    "path": str(path),
+                    "filename": path.name,
+                    "size": written,
+                    "md5": md5,
+                    "verified": True,
+                    "resumed": True,
+                }
+        if not resume and part is not None:
+            part.unlink(missing_ok=True)
+        detail = str(last_error) if last_error else "unknown error"
+        message = f"Could not download the file: {detail}"
+        if resume and part is not None and part.exists():
+            message += (
+                f" Partial download kept at {part} "
+                f"({part.stat().st_size} bytes); resume to continue."
+            )
+        raise DownloadError(message)
+
+    def _md5_of_file(self, path: Path) -> str:
+        digest = hashlib.md5()
+        with path.open("rb") as handle:
+            while True:
+                block = handle.read(1024 * 1024)
+                if not block:
+                    break
+                digest.update(block)
+        return digest.hexdigest().lower()
 
     def _unique_path(self, path: Path) -> Path:
         if not path.exists():

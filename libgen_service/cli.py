@@ -141,11 +141,22 @@ def cmd_get(args: argparse.Namespace, api: LibgenAPI) -> int:
             sys.stdout.write(f"\r  downloading… {human_size(written)}")
         sys.stdout.flush()
 
+    def on_retry(attempt: int, message: str, delay: int) -> None:
+        if sys.stdout.isatty():
+            sys.stdout.write("\r" + " " * 70 + "\r")
+        print(
+            f"  connection dropped ({message}); "
+            f"retrying in {delay}s (attempt {attempt})"
+        )
+
     result = api.download_to(
         args.md5,
         args.output,
         verify=not args.no_verify,
         progress=progress,
+        resume=args.resume,
+        attempts=api.settings.download_attempts if args.resume else 1,
+        on_retry=on_retry if args.resume else None,
     )
     if sys.stdout.isatty():
         sys.stdout.write("\r" + " " * 60 + "\r")
@@ -153,6 +164,8 @@ def cmd_get(args: argparse.Namespace, api: LibgenAPI) -> int:
     print(f"Size:  {human_size(result['size'])}")
     if result["verified"]:
         print("MD5:   verified")
+    if result.get("resumed"):
+        print("Note:  continued a partial download")
     return 0
 
 
@@ -215,6 +228,11 @@ def build_parser() -> argparse.ArgumentParser:
     get.add_argument("md5")
     get.add_argument("-o", "--output", default=".", help="directory or file name")
     get.add_argument("--no-verify", action="store_true", help="skip MD5 verification")
+    get.add_argument(
+        "--resume",
+        action="store_true",
+        help="keep a .part file and continue it after a dropped connection",
+    )
     get.set_defaults(func=cmd_get)
 
     serve = subparsers.add_parser("serve", help="start the local web UI")

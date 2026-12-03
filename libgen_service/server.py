@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import html
 import json
+import mimetypes
 import re
+import tempfile
 import threading
 import time
 import traceback
@@ -20,7 +22,8 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from .api import DownloadStream, LibgenAPI
+from .api import DownloadStream, LibgenAPI, parse_content_range
+from .downloads import DownloadManager
 from .errors import (
     DownloadError,
     FileUnavailable,
@@ -28,8 +31,11 @@ from .errors import (
     LibgenError,
     LibgenUnavailable,
     NotFound,
+    TelegramError,
+    TelegramNotConfigured,
 )
 from .infra import InfraMonitor, build_download_chain
+from .telegram import TelegramClient, TelegramJob, build_caption
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 INDEX_FILE = WEB_DIR / "index.html"
@@ -48,6 +54,10 @@ class LibgenServer(ThreadingHTTPServer):
         super().__init__(address, LibgenRequestHandler)
         self.api = api
         self.infra = infra
+        self.downloads = DownloadManager(api)
+        self.telegram: TelegramClient | None = None
+        self.telegram_jobs: dict[str, TelegramJob] = {}
+        self.telegram_jobs_lock = threading.Lock()
 
     def server_close(self) -> None:
         monitor = self.infra
@@ -60,7 +70,181 @@ class LibgenServer(ThreadingHTTPServer):
                     monitor.stop()
             except Exception:  # noqa: BLE001 - shutdown must stay clean
                 pass
+        telegram = self.telegram
+        if telegram is not None:
+            try:
+                telegram.close()
+            except Exception:  # noqa: BLE001 - shutdown must stay clean
+                pass
         super().server_close()
+
+    # -------------------------------------------------------------- telegram
+    def start_telegram_job(self, md5: str, edition_id: str = "") -> TelegramJob:
+        """Create a background publication job and return it immediately."""
+        job = TelegramJob.create(md5, edition_id)
+        with self.telegram_jobs_lock:
+            self._prune_telegram_jobs_locked()
+            self.telegram_jobs[job.id] = job
+        thread = threading.Thread(
+            target=self._run_telegram_job,
+            args=(job,),
+            name=f"telegram-{job.id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        return job
+
+    def telegram_job(self, job_id: str) -> TelegramJob | None:
+        with self.telegram_jobs_lock:
+            return self.telegram_jobs.get(job_id)
+
+    def _prune_telegram_jobs_locked(self) -> None:
+        now = time.time()
+        for job_id, job in list(self.telegram_jobs.items()):
+            if job.status in {"done", "error"} and now - job.updated_at > 3600:
+                del self.telegram_jobs[job_id]
+        if len(self.telegram_jobs) >= 200:
+            finished = sorted(
+                (
+                    job
+                    for job in self.telegram_jobs.values()
+                    if job.status in {"done", "error"}
+                ),
+                key=lambda job: job.created_at,
+            )
+            for job in finished[: len(self.telegram_jobs) - 100]:
+                self.telegram_jobs.pop(job.id, None)
+
+    def _run_telegram_job(self, job: TelegramJob) -> None:
+        client = TelegramClient(self.api.settings)
+        try:
+            job.update(status="running", stage="preparing", progress=0.01)
+            info = self.api.file(job.md5)
+            editions = info.get("editions") or []
+            if job.edition_id:
+                chosen = next(
+                    (
+                        item
+                        for item in editions
+                        if str(item.get("edition_id") or "") == job.edition_id
+                    ),
+                    None,
+                )
+                if chosen is not None:
+                    info = {**info, "editions": [chosen]}
+
+            download_total = int(info.get("size") or 0)
+            client.check_size(download_total)
+
+            def on_download(done: int, total: int) -> None:
+                total = int(total or download_total or 0)
+                fraction = (done / total) if total else 0.0
+                job.update(
+                    stage="downloading",
+                    progress=0.02 + 0.55 * fraction,
+                    download_done=int(done),
+                    download_total=total,
+                )
+
+            job.update(
+                stage="downloading",
+                progress=0.02,
+                download_done=0,
+                download_total=download_total,
+            )
+            with tempfile.TemporaryDirectory(
+                prefix="libgen-telegram-"
+            ) as workdir:
+                downloaded = self.api.download_to(
+                    job.md5, workdir, progress=on_download
+                )
+                path = Path(downloaded["path"])
+                size = int(downloaded.get("size") or 0)
+                client.check_size(size)
+                job.update(
+                    stage="downloading",
+                    progress=0.57,
+                    download_done=size,
+                    download_total=size or download_total,
+                )
+
+                caption = build_caption(info)
+                job.update(stage="card", progress=0.60)
+
+                cover: bytes | None = None
+                cover_type = "image/jpeg"
+                try:
+                    cover, cover_type = self.api.cover(
+                        job.md5, info.get("libgen_id")
+                    )
+                except LibgenError:
+                    cover = None
+
+                card: dict[str, Any] | None = None
+                if cover:
+                    def on_photo(done: int, total: int) -> None:
+                        fraction = (done / total) if total else 0.0
+                        job.update(
+                            stage="card", progress=0.60 + 0.08 * fraction
+                        )
+
+                    try:
+                        card = client.send_photo(
+                            cover,
+                            caption=caption,
+                            filename=f"{job.md5}.jpg",
+                            content_type=cover_type or "image/jpeg",
+                            progress=on_photo,
+                        )
+                    except TelegramError:
+                        # A broken cover must not block the book itself.
+                        card = None
+
+                job.update(
+                    stage="uploading",
+                    progress=0.68,
+                    upload_done=0,
+                    upload_total=size,
+                )
+
+                def on_upload(done: int, total: int) -> None:
+                    total = int(total or size or 0)
+                    fraction = (done / total) if total else 0.0
+                    job.update(
+                        stage="uploading",
+                        progress=0.68 + 0.31 * fraction,
+                        upload_done=int(done),
+                        upload_total=total,
+                    )
+
+                sent = client.send_document(
+                    path,
+                    caption="" if card else caption,
+                    progress=on_upload,
+                )
+                job.update(
+                    stage="uploading",
+                    progress=0.99,
+                    upload_done=size,
+                    upload_total=size,
+                )
+                result: dict[str, Any] = {
+                    "ok": True,
+                    "md5": job.md5,
+                    "filename": downloaded.get("filename") or path.name,
+                    "size": size,
+                    **sent,
+                }
+                if card:
+                    result["card"] = card
+                job.update(status="done", stage="done", progress=1.0, result=result)
+        except (TelegramError, LibgenError) as exc:
+            job.fail(str(exc))
+        except Exception:  # noqa: BLE001 - keep the job pollable
+            traceback.print_exc()
+            job.fail("Internal error while publishing to Telegram")
+        finally:
+            client.close()
 
 
 class LibgenRequestHandler(BaseHTTPRequestHandler):
@@ -90,6 +274,12 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
             status = self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
         except NotFound as exc:
             status = self._send_json({"error": str(exc)}, HTTPStatus.NOT_FOUND)
+        except TelegramNotConfigured as exc:
+            status = self._send_json(
+                {"error": str(exc), "configured": False}, HTTPStatus.CONFLICT
+            )
+        except TelegramError as exc:
+            status = self._send_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
         except (LibgenUnavailable, DownloadError) as exc:
             status = self._send_json({"error": str(exc)}, HTTPStatus.BAD_GATEWAY)
         except LibgenError as exc:
@@ -112,6 +302,12 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
             return self._send_bytes(b"", "image/x-icon", HTTPStatus.NO_CONTENT)
         if path == "/api/health":
             return self._send_json(self.server.api.health())
+        if path.startswith("/api/telegram/jobs/"):
+            return self._telegram_job(path.rsplit("/", 1)[-1])
+        if path == "/api/telegram":
+            if method == "POST":
+                return self._telegram_repost()
+            return self._send_json(self._telegram_client().status())
         if path == "/api/infra":
             return self._infra(query)
         if path == "/api/mirrors":
@@ -164,6 +360,93 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
             HTTPStatus.OK,
             cache="no-cache",
         )
+
+    # --------------------------------------------------------------- telegram
+    def _telegram_client(self) -> TelegramClient:
+        client = getattr(self.server, "telegram", None)
+        if client is None:
+            client = TelegramClient(self.server.api.settings)
+            self.server.telegram = client
+        return client
+
+    def _telegram_job(self, job_id: str) -> int:
+        job = self.server.telegram_job(job_id)
+        if job is None:
+            raise NotFound(f"Telegram job {job_id} was not found")
+        return self._send_json(job.snapshot())
+
+    def _telegram_repost(self) -> int:
+        payload = self._read_json()
+        md5 = str(payload.get("md5") or "").strip().lower()
+        edition_id = str(payload.get("edition_id") or "").strip()
+        if not md5:
+            raise InvalidInput("Missing 'md5' in the request body")
+
+        client = TelegramClient(self.server.api.settings)
+        try:
+            if not client.configured:
+                raise TelegramNotConfigured(
+                    "Telegram is not configured: set LIBGEN_TELEGRAM_TOKEN and "
+                    "LIBGEN_TELEGRAM_CHAT"
+                )
+            # Fail fast on a malformed channel link instead of starting a job.
+            client.chat
+        finally:
+            client.close()
+
+        job = self.server.start_telegram_job(md5, edition_id)
+        return self._send_json(
+            {"ok": True, "job": job.snapshot()},
+            HTTPStatus.ACCEPTED,
+        )
+
+    # -------------------------------------------------------------- downloads
+    def _start_download(self) -> int:
+        payload = self._read_json()
+        md5 = str(payload.get("md5") or "").strip().lower()
+        filename = str(payload.get("filename") or "").strip()
+        if not md5:
+            raise InvalidInput("Missing 'md5' in the request body")
+        job, created = self.server.downloads.start(md5, filename)
+        return self._send_json(
+            {"ok": True, "job": job.snapshot()},
+            HTTPStatus.ACCEPTED if created else HTTPStatus.OK,
+        )
+
+    def _download_job(self, job_id: str) -> int:
+        snapshot = self.server.downloads.snapshot(job_id)
+        if snapshot is None:
+            raise NotFound(f"Download job {job_id} was not found")
+        return self._send_json(snapshot)
+
+    def _serve_download_file(self, job_id: str) -> int:
+        job = self.server.downloads.get(job_id)
+        if job is None:
+            raise NotFound(f"Download job {job_id} was not found")
+        if job.status != "done" or not job.path:
+            raise InvalidInput("This download is not finished yet")
+        path = Path(job.path)
+        if not path.is_file():
+            raise NotFound("The downloaded file is no longer on disk")
+        return self._send_local_file(path, job.filename or path.name)
+
+    def _read_json(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            raise InvalidInput("Invalid Content-Length") from None
+        if length <= 0:
+            return {}
+        if length > 1024 * 1024:
+            raise InvalidInput("Request body is too large")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise InvalidInput("Request body must be valid JSON") from None
+        if not isinstance(data, dict):
+            raise InvalidInput("Request body must be a JSON object")
+        return data
 
     # --------------------------------------------------------------- endpoints
     def _infra(self, query: dict[str, list[str]]) -> int:
@@ -222,10 +505,29 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
             data, content_type, HTTPStatus.OK, cache="public, max-age=604800"
         )
 
+    def _range_start(self) -> int:
+        """Parse a single ``Range: bytes=START-`` header.
+
+        Multi-range requests and malformed values return ``0`` so the client
+        receives the whole file instead of a broken partial response.
+        """
+        raw = (self.headers.get("Range") or "").strip()
+        if not raw:
+            return 0
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", raw, re.IGNORECASE)
+        if not match:
+            return 0
+        return int(match.group(1))
+
     def _download(self, md5: str) -> int:
         headers_sent = False
+        start = self._range_start()
         try:
-            with self._open_with_fallback(md5) as stream:
+            if start:
+                opener = self.server.api.open_download(md5, offset=start)
+            else:
+                opener = self._open_with_fallback(md5)
+            with opener as stream:
                 filename = stream.filename
                 ascii_name = filename.encode("ascii", "replace").decode("ascii")
                 ascii_name = ascii_name.replace('"', "_")
@@ -234,14 +536,31 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
                     f'attachment; filename="{ascii_name}"; '
                     f"filename*=UTF-8''{quote(filename)}"
                 )
-                self.send_response(HTTPStatus.OK)
+                total = int(stream.size or 0)
+                offset = int(getattr(stream, "offset", 0) or 0)
+                if start and offset == start and total > start:
+                    status = HTTPStatus.PARTIAL_CONTENT
+                    content_length = total - start
+                    content_range = f"bytes {start}-{total - 1}/{total}"
+                else:
+                    # A mirror ignored Range: send the whole file so the
+                    # client can restart instead of receiving a spliced body.
+                    status = HTTPStatus.OK
+                    content_length = total
+                    content_range = ""
+                    start = 0
+
+                self.send_response(status)
                 self.send_header("Content-Type", stream.content_type)
                 self.send_header("Content-Disposition", disposition)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Access-Control-Allow-Origin", "*")
-                if stream.size:
-                    self.send_header("Content-Length", str(stream.size))
+                self.send_header("Accept-Ranges", "bytes")
+                if content_range:
+                    self.send_header("Content-Range", content_range)
+                if content_length:
+                    self.send_header("Content-Length", str(content_length))
                 else:
                     self.send_header("Connection", "close")
                     self.close_connection = True
@@ -249,7 +568,7 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
                 headers_sent = True
                 for chunk in stream.chunks():
                     self.wfile.write(chunk)
-            return 200
+            return int(status)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
             return 499
@@ -461,6 +780,55 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD" and body:
             self.wfile.write(body)
+        return int(status)
+
+    def _send_local_file(self, path: Path, filename: str) -> int:
+        """Serve a completed download with Range support."""
+        size = path.stat().st_size
+        start = self._range_start()
+        if start and start >= size:
+            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+            return int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+
+        status = HTTPStatus.PARTIAL_CONTENT if start else HTTPStatus.OK
+        length = size - start
+        ascii_name = filename.encode("ascii", "replace").decode("ascii")
+        ascii_name = ascii_name.replace('"', "_")
+        disposition = (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{quote(filename)}"
+        )
+        content_type = (
+            mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        )
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", disposition)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        if start:
+            self.send_header(
+                "Content-Range", f"bytes {start}-{size - 1}/{size}"
+            )
+        self.end_headers()
+        try:
+            with path.open("rb") as handle:
+                handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    block = handle.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    remaining -= len(block)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return 499
         return int(status)
 
     # ------------------------------------------------------------------ helpers

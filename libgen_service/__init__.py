@@ -18,6 +18,8 @@ from .errors import (
     LibgenError,
     LibgenUnavailable,
     NotFound,
+    TelegramError,
+    TelegramNotConfigured,
 )
 from .models import Book, BookFile, SearchResult
 
@@ -34,6 +36,8 @@ __all__ = [
     "DownloadError",
     "FileUnavailable",
     "InvalidInput",
+    "TelegramError",
+    "TelegramNotConfigured",
 ]
 
 __version__ = "1.0.0"

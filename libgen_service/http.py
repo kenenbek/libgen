@@ -178,6 +178,17 @@ class HttpClient:
                 errors.append(f"{state.base}: {exc}")
                 continue
 
+            if resp.status_code == 416 and any(
+                key.lower() == "range" for key in request_headers
+            ):
+                # A Range that starts past EOF is not a mirror failure; the
+                # caller decides whether its partial file is complete.
+                try:
+                    resp.mirror_base = state.base  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                return resp
+
             if resp.status_code >= 400:
                 if _mentions_missing_file(resp):
                     # The metadata row exists but the file itself is gone.

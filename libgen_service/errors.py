@@ -35,3 +35,11 @@ class FileUnavailable(DownloadError):
 
 class InvalidInput(LibgenError):
     """A caller supplied a malformed query parameter."""
+
+
+class TelegramError(LibgenError):
+    """Posting a book to Telegram failed."""
+
+
+class TelegramNotConfigured(TelegramError):
+    """The bot token or the channel id is missing."""

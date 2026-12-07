@@ -372,15 +372,18 @@
   .btn.tg:hover { background: var(--green); border-color: var(--green); color: var(--green-ink); }
   .btn.tg:disabled { opacity: .45; cursor: not-allowed; border-color: var(--rule-strong); color: var(--muted); background: transparent; }
   .tg-hint { font-family: var(--mono); font-size: 10px; color: var(--muted); margin: -2px 0 10px; }
-  .tg-progress {
+  .btn.dl { border-color: var(--rule-strong); }
+  .btn.dl:hover { background: transparent; border-color: var(--ink); color: var(--ink); }
+  .btn.dl:disabled { opacity: .45; cursor: not-allowed; border-color: var(--rule-strong); color: var(--muted); background: transparent; }
+  :is(.tg-progress, .dl-progress) {
     flex-basis: 100%; display: block;
     margin: 2px 0 6px 26px; padding: 12px 14px 11px;
     border: 1px solid var(--green); border-left-width: 4px;
     background: var(--paper);
   }
-  .tg-progress[hidden] { display: none; }
-  .tg-progress.done { border-color: var(--green); }
-  .tg-progress.error { border-color: var(--red); border-left-color: var(--red); }
+  :is(.tg-progress, .dl-progress)[hidden] { display: none; }
+  :is(.tg-progress, .dl-progress).done { border-color: var(--green); }
+  :is(.tg-progress, .dl-progress).error { border-color: var(--red); border-left-color: var(--red); }
   .tg-progress-top {
     display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
   }
@@ -388,12 +391,12 @@
     font-family: var(--mono); font-size: 10px; font-weight: 700;
     letter-spacing: .08em; text-transform: uppercase; color: var(--green);
   }
-  .tg-progress.error .tg-stage { color: var(--red); }
+  :is(.tg-progress, .dl-progress).error .tg-stage { color: var(--red); }
   .tg-pct {
     font-family: var(--mono); font-size: 26px; font-weight: 700; line-height: 1;
     color: var(--green); font-variant-numeric: tabular-nums;
   }
-  .tg-progress.error .tg-pct { color: var(--red); }
+  :is(.tg-progress, .dl-progress).error .tg-pct { color: var(--red); }
   .tg-bar {
     position: relative; height: 14px; margin: 10px 0 8px;
     border: 1px solid var(--rule-strong); background: var(--hover); overflow: hidden;
@@ -405,9 +408,9 @@
     transition: width .35s ease;
     animation: tgStripes .8s linear infinite;
   }
-  .tg-progress.done .tg-fill { animation: none; }
-  .tg-progress.error .tg-fill { background: var(--red); animation: none; }
-  .tg-progress.indeterminate .tg-fill { width: 35% !important; animation: tgIndeterminate 1.1s ease-in-out infinite; }
+  :is(.tg-progress, .dl-progress).done .tg-fill { animation: none; }
+  :is(.tg-progress, .dl-progress).error .tg-fill { background: var(--red); animation: none; }
+  :is(.tg-progress, .dl-progress).indeterminate .tg-fill { width: 35% !important; animation: tgIndeterminate 1.1s ease-in-out infinite; }
   .tg-progress-bottom {
     display: flex; align-items: center; justify-content: space-between;
     gap: 12px; flex-wrap: wrap;
@@ -423,6 +426,7 @@
   .tg-step.active::before { content: "● "; }
   .tg-step.done { color: var(--green); }
   .tg-step.done::before { content: "✓ "; }
+  .dl-note { font-family: var(--mono); font-size: 9px; color: var(--muted); }
   @keyframes tgStripes { to { background-position: 22.6px 0; } }
   @keyframes tgIndeterminate {
     0% { transform: translateX(-100%); }
@@ -1752,6 +1756,7 @@
         <span class="fmeta">${esc(file.size_display)}${file.pages ? " · " + file.pages + "pp" : ""}</span>
         <span class="avail" data-avail="${esc(file.md5)}" title="${L("проверяем доступность файла…", "Проверяем доступность файла…")}">…</span>
         <a class="btn primary small" href="${esc(file.download_url)}">${isMoma() ? "Скачать" : "скачать"}</a>
+        <button type="button" class="btn dl small" data-save="${esc(file.md5)}" data-save-name="${esc(file.filename || "")}" title="${esc(L("скачать с докачкой: при обрыве соединения файл продолжится с того же места", "resumable download: continue from the same byte if the connection drops"))}">${L("докачать", "resume")}</button>
         <button type="button" class="btn ghost small tg" data-tg="${esc(file.md5)}" data-tg-edition="${esc(book.edition_id || "")}" data-tg-size="${Number(file.size || 0)}" title="${esc(tgTitle)}"${tgTooBig || !tgConfigured ? " disabled" : ""}>${L("в тг", "Telegram")}</button>
         <button type="button" class="btn ghost small" data-direct="${esc(file.md5)}">${isMoma() ? "ссылка" : "url"}</button>
         <span class="fallback-links" data-fallback="${esc(file.md5)}" hidden>
@@ -1772,6 +1777,18 @@
               <span class="tg-step" data-tg-step="card">${L("карточка", "Карточка")}</span>
               <span class="tg-step" data-tg-step="upload">${L("пост", "Пост")}</span>
             </span>
+          </div>
+        </div>
+        <div class="dl-progress" data-dl-progress="${esc(file.md5)}" hidden
+             role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="tg-progress-top">
+            <span class="tg-stage" data-dl-stage>${L("ожидание", "Waiting")}</span>
+            <span class="tg-pct" data-dl-pct>0%</span>
+          </div>
+          <div class="tg-bar"><span class="tg-fill" data-dl-fill></span></div>
+          <div class="tg-progress-bottom">
+            <span class="tg-detail" data-dl-detail></span>
+            <span class="dl-note" data-dl-note>${L("при обрыве — продолжить", "resumes after a drop")}</span>
           </div>
         </div>
       </div>`;
@@ -1881,11 +1898,11 @@
     });
   }
 
-  const tgRates = new WeakMap();
+  const jobRates = new WeakMap();
 
-  function tgMeasure(panel, stage, done) {
+  function jobMeasure(panel, stage, done) {
     const now = performance.now();
-    const prev = tgRates.get(panel);
+    const prev = jobRates.get(panel);
     let rate = 0;
     if (prev && prev.stage === stage && now - prev.ts > 120) {
       const instant = Math.max(0, done - prev.done) / ((now - prev.ts) / 1000);
@@ -1893,12 +1910,12 @@
     } else if (prev && prev.stage === stage) {
       rate = prev.rate || 0;
     }
-    tgRates.set(panel, { ts: now, done, stage, rate });
+    jobRates.set(panel, { ts: now, done, stage, rate });
     return rate;
   }
 
-  function tgTransferDetail(panel, stage, done, total) {
-    const rate = tgMeasure(panel, stage, done);
+  function jobTransferDetail(panel, stage, done, total) {
+    const rate = jobMeasure(panel, stage, done);
     const parts = [`${fmtBytes(done)} / ${fmtBytes(total)}`];
     if (rate > 0) {
       parts.push(fmtBytes(rate) + "/s");
@@ -1933,13 +1950,13 @@
     let detail;
     if (job.stage === "downloading") {
       detail = download.total
-        ? tgTransferDetail(panel, "downloading", Number(download.done || 0), Number(download.total))
+        ? jobTransferDetail(panel, "downloading", Number(download.done || 0), Number(download.total))
         : L(`скачано ${fmtBytes(download.done)}…`, `Скачано ${fmtBytes(download.done)}…`);
     } else if (job.stage === "card") {
       detail = L("обложка + подпись", "Обложка + подпись");
     } else if (job.stage === "uploading") {
       detail = upload.total
-        ? tgTransferDetail(panel, "uploading", Number(upload.done || 0), Number(upload.total))
+        ? jobTransferDetail(panel, "uploading", Number(upload.done || 0), Number(upload.total))
         : L("передаю файл…", "Передаю файл…");
     } else if (job.stage === "done") {
       const url = job.result && job.result.message_url;
@@ -1964,7 +1981,7 @@
 
   function tgResetPanel(panel) {
     if (!panel) return;
-    tgRates.delete(panel);
+    jobRates.delete(panel);
     panel.hidden = false;
     panel.className = "tg-progress";
     panel.setAttribute("aria-valuenow", "0");
@@ -2024,7 +2041,182 @@
     }
   }
 
+  // --------------------------------------------------------- resumable download
+  const DL_STAGE_LABELS = {
+    queued: () => L("в очереди", "В очереди"),
+    connecting: () => L("соединяюсь с зеркалом", "Connecting"),
+    downloading: () => L("скачиваю файл", "Downloading"),
+    retrying: () => L("соединение прервано", "Connection dropped"),
+    done: () => L("готово", "Готово"),
+    error: () => L("ошибка", "Ошибка"),
+  };
+
+  function dlStageLabel(stage) {
+    const label = DL_STAGE_LABELS[stage];
+    return label ? label() : stage;
+  }
+
+  function dlShowError(panel, message) {
+    if (!panel) return;
+    panel.hidden = false;
+    panel.className = "dl-progress error";
+    panel.setAttribute("aria-valuenow", "0");
+    panel.querySelector("[data-dl-stage]").textContent = dlStageLabel("error");
+    panel.querySelector("[data-dl-pct]").textContent = "!";
+    panel.querySelector("[data-dl-fill]").style.width = "100%";
+    panel.querySelector("[data-dl-detail]").textContent = message;
+    panel.querySelector("[data-dl-note]").textContent = L(
+      "нажмите «продолжить», чтобы докачать",
+      "press resume to continue"
+    );
+  }
+
+  function dlRenderJob(panel, job) {
+    if (!panel || !job) return;
+    const percent = Math.max(0, Math.min(100, Math.round(Number(job.progress || 0) * 100)));
+    const done = Number(job.downloaded || 0);
+    const total = Number(job.total || 0);
+    const indeterminate = job.status === "running" && !total;
+    panel.hidden = false;
+    panel.className = "dl-progress";
+    panel.classList.toggle("done", job.status === "done");
+    panel.classList.toggle("error", job.status === "error");
+    panel.classList.toggle("indeterminate", indeterminate);
+    panel.setAttribute("aria-valuenow", String(percent));
+    panel.querySelector("[data-dl-stage]").textContent = dlStageLabel(job.stage);
+    panel.querySelector("[data-dl-pct]").textContent = `${percent}%`;
+    panel.querySelector("[data-dl-fill]").style.width = `${percent}%`;
+
+    let detail;
+    let note = L("при обрыве — продолжить", "resumes after a drop");
+    if (job.stage === "retrying") {
+      detail = L(
+        `повтор через ${Math.max(1, Number(job.retry_delay || 1))} с · попытка ${Number(job.attempts || 1)}`,
+        `retry in ${Math.max(1, Number(job.retry_delay || 1))}s · attempt ${Number(job.attempts || 1)}`
+      );
+      note = L("файл никуда не пропал", "the partial file is kept");
+    } else if (job.stage === "done") {
+      const url = `/api/downloads/${encodeURIComponent(job.id)}/file`;
+      detail = `<a href="${url}">${L("забрать в браузер ↗", "save again ↗")}</a> · <span title="${esc(job.path || "")}">${esc(job.filename || "файл")}</span>`;
+      note = L("сохранено на диск", "saved to disk");
+    } else if (job.stage === "error") {
+      detail = esc(job.error || L("не удалось скачать", "Download failed"));
+      note = Number(job.downloaded || 0) > 0
+        ? L("частичный файл сохранён", "partial file kept")
+        : L("нажмите «продолжить», чтобы попробовать снова", "press resume to try again");
+    } else if (total) {
+      detail = jobTransferDetail(panel, "download", done, total);
+      if (Number(job.resumed_from || 0) > 0) {
+        detail += " · " + L(
+          `продолжено с ${fmtBytes(job.resumed_from)}`,
+          `resumed at ${fmtBytes(job.resumed_from)}`
+        );
+      }
+    } else {
+      detail = L(`скачано ${fmtBytes(done)}…`, `Downloaded ${fmtBytes(done)}…`);
+    }
+    panel.querySelector("[data-dl-detail]").innerHTML = detail;
+    panel.querySelector("[data-dl-note]").textContent = note;
+  }
+
+  function dlResetPanel(panel) {
+    if (!panel) return;
+    jobRates.delete(panel);
+    panel.hidden = false;
+    panel.className = "dl-progress";
+    panel.setAttribute("aria-valuenow", "0");
+    panel.querySelector("[data-dl-stage]").textContent = dlStageLabel("queued");
+    panel.querySelector("[data-dl-pct]").textContent = "0%";
+    panel.querySelector("[data-dl-fill]").style.width = "0%";
+    panel.querySelector("[data-dl-detail]").textContent = L(
+      "соединяюсь…",
+      "Connecting…"
+    );
+    panel.querySelector("[data-dl-note]").textContent = L(
+      "при обрыве — продолжить",
+      "resumes after a drop"
+    );
+  }
+
+  async function dlPollJob(jobId, panel, button, baseLabel) {
+    const deadline = Date.now() + 6 * 60 * 60 * 1000;
+    let failures = 0;
+    while ((!panel || panel.isConnected) && Date.now() < deadline) {
+      let job;
+      try {
+        const response = await fetch(
+          "/api/downloads/" + encodeURIComponent(jobId),
+          { cache: "no-store" }
+        );
+        job = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
+        failures = 0;
+      } catch (error) {
+        failures += 1;
+        if (failures >= 3) {
+          dlShowError(panel, error.message);
+          button.textContent = baseLabel;
+          button.disabled = false;
+          toast("download: " + error.message);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        continue;
+      }
+
+      dlRenderJob(panel, job);
+      if (job.status === "done") {
+        button.textContent = L("готово", "Done");
+        button.disabled = true;
+        toast(
+          L("файл сохранён: ", "Saved: ") + (job.path || job.filename || "")
+        );
+        return;
+      }
+      if (job.status === "error") {
+        button.textContent = L("продолжить", "Resume");
+        button.disabled = false;
+        toast(
+          L("скачивание прервано: ", "Download interrupted: ") +
+          (job.error || L("ошибка", "error"))
+        );
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
   $("d-body").addEventListener("click", async (event) => {
+    const saveButton = event.target.closest("button[data-save]");
+    if (saveButton) {
+      const md5 = saveButton.dataset.save;
+      const filename = saveButton.dataset.saveName || "";
+      const baseLabel = L("докачать", "Resume");
+      const panel = saveButton.closest(".file-row")?.querySelector("[data-dl-progress]");
+      dlResetPanel(panel);
+      saveButton.disabled = true;
+      saveButton.textContent = L("скачиваю…", "Downloading…");
+      try {
+        const response = await fetch("/api/downloads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ md5, filename }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        const job = data.job;
+        if (!job || !job.id) throw new Error("job id missing");
+        dlRenderJob(panel, job);
+        await dlPollJob(job.id, panel, saveButton, baseLabel);
+      } catch (error) {
+        dlShowError(panel, error.message);
+        saveButton.textContent = baseLabel;
+        saveButton.disabled = false;
+        toast("download: " + error.message);
+      }
+      return;
+    }
+
     const tgButton = event.target.closest("button[data-tg]");
     if (tgButton) {
       const md5 = tgButton.dataset.tg;

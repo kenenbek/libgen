@@ -892,6 +892,9 @@ class LibgenAPI:
             request_headers = {
                 "Referer": info.get("ads_url") or "https://libgen.li/",
                 "Accept": "*/*",
+                # Keep Content-Length equal to the bytes on the wire: a
+                # transparent gzip would break resume offsets and progress.
+                "Accept-Encoding": "identity",
             }
             if offset > 0:
                 request_headers["Range"] = f"bytes={offset}-"
@@ -958,7 +961,15 @@ class LibgenAPI:
                 response.headers.get("Content-Range")
             )
             status = getattr(response, "status_code", 200)
-            if status == 206 and total:
+            if status == 206:
+                if not total:
+                    # A partial response without a total size cannot be
+                    # resumed safely; ask for the whole file instead.
+                    response.close()
+                    errors.append("mirror sent a Range response without a total size")
+                    offset = 0
+                    self.cache.delete(f"dl:{md5}")
+                    continue
                 if offset and start != offset:
                     response.close()
                     errors.append(
@@ -1019,6 +1030,7 @@ class LibgenAPI:
                 headers={
                     "Referer": info.get("ads_url") or "https://libgen.li/",
                     "Accept": "*/*",
+                    "Accept-Encoding": "identity",
                     "Range": "bytes=0-0",
                 },
                 stream=True,
@@ -1082,7 +1094,7 @@ class LibgenAPI:
         """Download a file, optionally resuming and retrying on drops.
 
         With ``resume=True`` the partial payload is kept in a hidden
-        ``.name.part`` file.  A later call (even after a restart) asks the CDN
+        ``.{md5}.part`` file.  A later call (even after a restart) asks the CDN
         for the remaining bytes with a ``Range`` header.  Failed attempts are
         retried with backoff while keeping the bytes already received.
         """
@@ -1102,10 +1114,9 @@ class LibgenAPI:
         part: Path | None = None
         offset = 0
         if resume:
-            safe_requested = sanitize_filename(requested_name) if requested_name else ""
-            part = target_dir / (
-                f".{safe_requested}.part" if safe_requested else f".{md5}.part"
-            )
+            # One in-flight part per MD5: two books with the same display
+            # name must never share a partial payload.
+            part = target_dir / f".{md5}.part"
             if part.exists():
                 offset = part.stat().st_size
             if offset and verify and self._md5_of_file(part) == md5:
@@ -1125,11 +1136,11 @@ class LibgenAPI:
                     "resumed": True,
                 }
 
-        path: Path | None = None
         digest: Any = None
         written = offset
         total = 0
         last_error: Exception | None = None
+        mismatch_restarted = False
         tries = max(1, int(attempts))
         for attempt in range(tries):
             if part is not None and offset == 0:
@@ -1137,10 +1148,8 @@ class LibgenAPI:
             try:
                 with self.open_download(md5, offset=offset) as stream:
                     filename = sanitize_filename(requested_name or stream.filename)
-                    if path is None:
-                        path = self._unique_path(target_dir / filename)
                     if part is None:
-                        part = path.with_name(path.name + ".part")
+                        part = target_dir / f".{md5}.{filename}.part"
                     total = stream.size or total
 
                     if stream.offset <= 0:
@@ -1165,19 +1174,22 @@ class LibgenAPI:
                         offset = written
 
                     if progress is not None:
-                        progress(written, total or written)
+                        progress(written, total)
                     with part.open(mode) as handle:
                         for chunk in stream.chunks():
                             handle.write(chunk)
                             digest.update(chunk)
                             written += len(chunk)
                             if progress is not None:
-                                progress(written, total or written)
+                                progress(written, total)
 
                     if verify and digest.hexdigest().lower() != md5:
                         raise DownloadError(
                             "Downloaded file is corrupted (MD5 mismatch)"
                         )
+                    # Pick the final name only now, so a long download does not
+                    # hold a name that another finished download may also take.
+                    path = self._unique_path(target_dir / filename)
                     part.replace(path)
                     if progress is not None:
                         progress(written, total or written)
@@ -1202,6 +1214,10 @@ class LibgenAPI:
                     offset = 0
                     written = 0
                     digest = None
+                    if mismatch_restarted:
+                        # The mirror keeps serving the wrong file.
+                        break
+                    mismatch_restarted = True
                 elif part is not None and part.exists():
                     actual = part.stat().st_size
                     if total and actual > total:
@@ -1226,12 +1242,15 @@ class LibgenAPI:
                 filename = sanitize_filename(
                     requested_name or self._fallback_filename(md5)
                 )
-                path = path or self._unique_path(target_dir / filename)
+                path = self._unique_path(target_dir / filename)
+                final_size = part.stat().st_size
                 part.replace(path)
+                if progress is not None:
+                    progress(final_size, final_size)
                 return {
                     "path": str(path),
                     "filename": path.name,
-                    "size": written,
+                    "size": final_size,
                     "md5": md5,
                     "verified": True,
                     "resumed": True,

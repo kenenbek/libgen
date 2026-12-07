@@ -207,6 +207,24 @@ def _clip(value: str, limit: int) -> str:
     return value[: max(0, limit - 1)].rstrip() + "…"
 
 
+def _escape_clip(value: str, limit: int) -> str:
+    """HTML-escape ``value`` while keeping the escaped text within ``limit``.
+
+    Escaping can expand a character to five bytes (``&`` -> ``&amp;``), so
+    clipping the raw title first is not enough for Telegram's caption limit.
+    """
+    value = _clean(value)
+    out: list[str] = []
+    used = 0
+    for char in value:
+        piece = html.escape(char)
+        if used + len(piece) + 1 > limit:
+            return "".join(out).rstrip() + "…"
+        out.append(piece)
+        used += len(piece)
+    return "".join(out)
+
+
 def build_caption(
     info: dict[str, Any],
     *,
@@ -229,8 +247,9 @@ def build_caption(
         lines.append(html.escape(byline))
     caption = "\n".join(lines)
     if len(caption) > limit:
-        # Keep the title, trim the byline.
-        caption = f"<b>{html.escape(_clip(title, 200))}</b>"
+        # Keep the title, trim the byline and re-clip the escaped title so
+        # entities such as ``&amp;`` cannot push it past the caption limit.
+        caption = f"<b>{_escape_clip(title, max(1, limit - 7))}</b>"
     return caption
 
 

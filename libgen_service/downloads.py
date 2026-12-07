@@ -19,6 +19,7 @@ from typing import Any
 
 from .api import LibgenAPI
 from .errors import InvalidInput, LibgenError
+from .parsers import sanitize_filename
 
 MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 TERMINAL = {"done", "error"}
@@ -102,6 +103,10 @@ class DownloadManager:
         if not MD5_RE.match(md5):
             raise InvalidInput("MD5 must be 32 hexadecimal characters")
         filename = (filename or "").strip()
+        if filename:
+            # The name comes from the browser, so strip any path components
+            # before it is joined with the download directory.
+            filename = sanitize_filename(filename)
         with self.lock:
             self._prune_locked()
             for job in self.jobs.values():
@@ -141,9 +146,15 @@ class DownloadManager:
 
     def _run(self, job: DownloadJob) -> None:
         try:
-            info = self.api.file(job.md5)
+            try:
+                info: dict[str, Any] = self.api.file(job.md5)
+            except LibgenError:
+                # Metadata is nice for a friendly filename/size, but the CDN
+                # stream is enough to download the file.
+                info = {}
             total = int(info.get("size") or 0)
-            filename = job.filename or str(info.get("filename") or "")
+            raw_name = job.filename or str(info.get("filename") or "")
+            filename = sanitize_filename(raw_name) if raw_name else ""
             job.update(
                 status="running",
                 stage="connecting",
@@ -170,6 +181,9 @@ class DownloadManager:
                 )
 
             def on_retry(attempt: int, message: str, delay: int) -> None:
+                # The next attempt may start from a different byte (or from
+                # zero), so refresh ``resumed_from`` on its first callback.
+                first[0] = True
                 job.update(
                     stage="retrying",
                     attempts=int(attempt),
@@ -177,9 +191,14 @@ class DownloadManager:
                     detail=message[:300],
                 )
 
+            target = self.destination
+            if filename and Path(filename).suffix:
+                # A suffixless name would be treated as a directory by
+                # ``download_to``; let the CDN's own filename win instead.
+                target = self.destination / filename
             result = self.api.download_to(
                 job.md5,
-                self.destination,
+                target,
                 progress=on_progress,
                 resume=True,
                 attempts=max(1, int(self.api.settings.download_attempts)),

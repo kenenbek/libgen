@@ -103,6 +103,12 @@ def test_caption_clips_a_very_long_title():
     assert caption.endswith("…</b>")
 
 
+def test_caption_counts_html_escaped_characters():
+    caption = build_caption({"editions": [{"title": "&" * 5000}]})
+    assert len(caption) <= 1024
+    assert caption.endswith("…</b>")
+
+
 def test_cloud_limit_is_capped_at_50_mb(tmp_path: Path):
     settings = Settings(
         mirrors=("https://libgen.li",),

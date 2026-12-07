@@ -47,9 +47,10 @@ def test_cli_get_wires_progress_callback(
 ):
     captured = {}
 
-    def fake_download(md5, destination, *, verify=True, progress=None):
+    def fake_download(md5, destination, *, verify=True, progress=None, **kwargs):
         captured["progress"] = progress
         captured["verify"] = verify
+        captured.update(kwargs)
         return {
             "path": str(tmp_path / "out.pdf"),
             "filename": "out.pdf",

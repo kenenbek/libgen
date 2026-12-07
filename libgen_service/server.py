@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from .api import DownloadStream, LibgenAPI, parse_content_range
+from .api import DownloadStream, LibgenAPI
 from .downloads import DownloadManager
 from .errors import (
     DownloadError,
@@ -35,6 +35,7 @@ from .errors import (
     TelegramNotConfigured,
 )
 from .infra import InfraMonitor, build_download_chain
+from .parsers import sanitize_filename
 from .telegram import TelegramClient, TelegramJob, build_caption
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -302,6 +303,19 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
             return self._send_bytes(b"", "image/x-icon", HTTPStatus.NO_CONTENT)
         if path == "/api/health":
             return self._send_json(self.server.api.health())
+        if path == "/api/downloads":
+            if method == "POST":
+                return self._start_download()
+            return self._send_json(
+                {"error": "Method not allowed"}, HTTPStatus.METHOD_NOT_ALLOWED
+            )
+        if path.startswith("/api/downloads/"):
+            parts = path[len("/api/downloads/") :].split("/")
+            if len(parts) == 1 and parts[0]:
+                return self._download_job(parts[0])
+            if len(parts) == 2 and parts[0] and parts[1] == "file":
+                return self._serve_download_file(parts[0])
+            raise NotFound("Unknown download endpoint")
         if path.startswith("/api/telegram/jobs/"):
             return self._telegram_job(path.rsplit("/", 1)[-1])
         if path == "/api/telegram":
@@ -334,16 +348,21 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/cover/"):
             md5 = path.rsplit("/", 1)[-1]
             return self._cover(md5, self._one(query, "libgen_id"))
-        if path.startswith("/api/download/"):
+        if path == "/api/download" or path.startswith("/api/download/"):
             if method == "HEAD":
                 return self._send_json(
                     {"error": "HEAD is not supported for downloads"},
                     HTTPStatus.METHOD_NOT_ALLOWED,
                 )
+            if method != "GET":
+                return self._send_json(
+                    {"error": "Method not allowed"},
+                    HTTPStatus.METHOD_NOT_ALLOWED,
+                )
+            if path == "/api/download":
+                md5 = self._one(query, "md5") or ""
+                return self._download(md5)
             return self._download(path.rsplit("/", 1)[-1])
-        if path == "/api/download":
-            md5 = self._one(query, "md5") or ""
-            return self._download(md5)
         return self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
     # ------------------------------------------------------------------ pages
@@ -428,7 +447,7 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
         path = Path(job.path)
         if not path.is_file():
             raise NotFound("The downloaded file is no longer on disk")
-        return self._send_local_file(path, job.filename or path.name)
+        return self._send_local_file(path, sanitize_filename(job.filename or path.name))
 
     def _read_json(self) -> dict[str, Any]:
         try:
@@ -538,10 +557,21 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
                 )
                 total = int(stream.size or 0)
                 offset = int(getattr(stream, "offset", 0) or 0)
-                if start and offset == start and total > start:
-                    status = HTTPStatus.PARTIAL_CONTENT
-                    content_length = total - start
-                    content_range = f"bytes {start}-{total - 1}/{total}"
+                if start and offset == start:
+                    if total > start:
+                        status = HTTPStatus.PARTIAL_CONTENT
+                        content_length = total - start
+                        content_range = f"bytes {start}-{total - 1}/{total}"
+                    else:
+                        # The mirror has no bytes left after ``start``.
+                        self.send_response(
+                            HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE
+                        )
+                        self.send_header("Content-Range", f"bytes */{total}")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.end_headers()
+                        return int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                 else:
                     # A mirror ignored Range: send the whole file so the
                     # client can restart instead of receiving a spliced body.
@@ -784,51 +814,59 @@ class LibgenRequestHandler(BaseHTTPRequestHandler):
 
     def _send_local_file(self, path: Path, filename: str) -> int:
         """Serve a completed download with Range support."""
-        size = path.stat().st_size
-        start = self._range_start()
-        if start and start >= size:
-            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-            self.send_header("Content-Range", f"bytes */{size}")
-            self.send_header("Content-Length", "0")
-            self.send_header("Accept-Ranges", "bytes")
-            self.end_headers()
-            return int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-
-        status = HTTPStatus.PARTIAL_CONTENT if start else HTTPStatus.OK
-        length = size - start
-        ascii_name = filename.encode("ascii", "replace").decode("ascii")
-        ascii_name = ascii_name.replace('"', "_")
-        disposition = (
-            f'attachment; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{quote(filename)}"
-        )
-        content_type = (
-            mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        )
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", disposition)
-        self.send_header("Content-Length", str(length))
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Cache-Control", "no-store")
-        if start:
-            self.send_header(
-                "Content-Range", f"bytes {start}-{size - 1}/{size}"
-            )
-        self.end_headers()
         try:
-            with path.open("rb") as handle:
-                handle.seek(start)
-                remaining = length
-                while remaining > 0:
-                    block = handle.read(min(1024 * 1024, remaining))
-                    if not block:
-                        break
-                    self.wfile.write(block)
-                    remaining -= len(block)
+            handle = path.open("rb")
+        except OSError:
+            raise NotFound("The downloaded file is no longer on disk") from None
+        try:
+            handle.seek(0, 2)
+            size = handle.tell()
+            start = self._range_start()
+            if start and start >= size:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.send_header("Accept-Ranges", "bytes")
+                self.end_headers()
+                return int(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+
+            status = HTTPStatus.PARTIAL_CONTENT if start else HTTPStatus.OK
+            length = size - start
+            ascii_name = filename.encode("ascii", "replace").decode("ascii")
+            ascii_name = ascii_name.replace('"', "_")
+            disposition = (
+                f'attachment; filename="{ascii_name}"; '
+                f"filename*=UTF-8''{quote(filename)}"
+            )
+            content_type = (
+                mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            )
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            if start:
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{size - 1}/{size}"
+                )
+            self.end_headers()
+            if self.command == "HEAD":
+                return int(status)
+            handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                block = handle.read(min(1024 * 1024, remaining))
+                if not block:
+                    break
+                self.wfile.write(block)
+                remaining -= len(block)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
             return 499
+        finally:
+            handle.close()
         return int(status)
 
     # ------------------------------------------------------------------ helpers

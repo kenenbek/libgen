@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 
 from libgen_service.api import LibgenAPI
+from libgen_service.errors import DownloadError
 from libgen_service.server import LibgenServer
 from libgen_service.telegram import TelegramClient
 
@@ -68,7 +71,7 @@ def wait_job(url: str, timeout: float = 5.0) -> dict:
         if data["status"] in {"done", "error"}:
             return data
         time.sleep(0.02)
-    raise AssertionError(f"Telegram job did not finish in {timeout}s: {url}")
+    raise AssertionError(f"Job did not finish in {timeout}s: {url}")
 
 
 def test_health_endpoint(base_url: str):
@@ -106,6 +109,10 @@ def test_index_page_is_served(base_url: str):
     assert "/api/telegram" in body
     assert "data-tg" in body
     assert "refreshTelegram" in body
+    # Files can also be downloaded into the service with resume support.
+    assert "/api/downloads" in body
+    assert "data-save" in body
+    assert "dlPollJob" in body
 
 
 def test_search_endpoint(base_url: str):
@@ -448,3 +455,148 @@ def test_telegram_job_unknown(base_url: str):
     with pytest.raises(urllib.error.HTTPError) as excinfo:
         get_json(base_url + "/api/telegram/jobs/does-not-exist")
     assert excinfo.value.code == 404
+
+
+def test_download_endpoint_supports_range(base_url: str, payload_md5: str):
+    request = urllib.request.Request(
+        base_url + "/api/download/" + payload_md5,
+        headers={"Range": "bytes=10-"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = response.read()
+        assert response.status == 206
+        assert response.headers["Accept-Ranges"] == "bytes"
+        assert response.headers["Content-Range"] == (
+            f"bytes 10-{len(DOWNLOAD_PAYLOAD) - 1}/{len(DOWNLOAD_PAYLOAD)}"
+        )
+        assert body == DOWNLOAD_PAYLOAD[10:]
+
+
+def test_download_job_saves_and_serves_the_file(base_url: str, payload_md5: str):
+    status, _, data = post_json(
+        base_url + "/api/downloads",
+        {"md5": payload_md5, "filename": "book.pdf"},
+    )
+    assert status == 202
+    job_id = data["job"]["id"]
+    job = wait_job(base_url + "/api/downloads/" + job_id)
+    assert job["status"] == "done"
+    assert job["progress"] == 1.0
+    assert job["downloaded"] == len(DOWNLOAD_PAYLOAD)
+    path = Path(job["path"])
+    assert path.name == "book.pdf"
+    assert path.read_bytes() == DOWNLOAD_PAYLOAD
+
+    url = base_url + "/api/downloads/" + job_id + "/file"
+    with urllib.request.urlopen(url, timeout=10) as response:
+        assert response.status == 200
+        assert "book.pdf" in response.headers["Content-Disposition"]
+        assert response.read() == DOWNLOAD_PAYLOAD
+
+    request = urllib.request.Request(url, headers={"Range": "bytes=5-"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        assert response.status == 206
+        assert response.read() == DOWNLOAD_PAYLOAD[5:]
+
+
+def test_download_range_past_eof_is_416(
+    base_url: str, payload_md5: str, api: LibgenAPI, monkeypatch
+):
+    from contextlib import contextmanager
+
+    class EmptyStream:
+        filename = "book.pdf"
+        size = 10
+        offset = 10
+        content_type = "application/pdf"
+
+        def chunks(self):
+            return iter(())
+
+    @contextmanager
+    def fake_open(md5, *, offset=0):
+        yield EmptyStream()
+
+    monkeypatch.setattr(api, "open_download", fake_open)
+    request = urllib.request.Request(
+        base_url + "/api/download/" + payload_md5,
+        headers={"Range": "bytes=10-"},
+    )
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        urllib.request.urlopen(request, timeout=10)
+    assert excinfo.value.code == 416
+    assert excinfo.value.headers["Content-Range"] == "bytes */10"
+
+
+def test_download_job_unknown(base_url: str):
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        get_json(base_url + "/api/downloads/does-not-exist")
+    assert excinfo.value.code == 404
+
+
+def test_download_job_sanitizes_filename(base_url: str, payload_md5: str, api: LibgenAPI):
+    status, _, data = post_json(
+        base_url + "/api/downloads",
+        {"md5": payload_md5, "filename": "../../escape.pdf"},
+    )
+    assert status == 202
+    job = wait_job(base_url + "/api/downloads/" + data["job"]["id"])
+    assert job["status"] == "done"
+    path = Path(job["path"]).resolve()
+    assert path.parent == api.settings.download_dir.resolve()
+    assert path.name == "escape.pdf"
+    assert path.read_bytes() == DOWNLOAD_PAYLOAD
+
+
+def _raw_head(base_url: str, path: str) -> bytes:
+    parsed = urlparse(base_url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=5) as sock:
+        request = (
+            f"HEAD {path} HTTP/1.1\r\nHost: localhost\r\n"
+            "Connection: close\r\n\r\n"
+        )
+        sock.sendall(request.encode("ascii"))
+        chunks = []
+        while True:
+            block = sock.recv(65536)
+            if not block:
+                break
+            chunks.append(block)
+    return b"".join(chunks)
+
+
+def test_head_download_query_is_rejected(base_url: str, payload_md5: str):
+    with pytest.raises(urllib.error.HTTPError) as excinfo:
+        urllib.request.urlopen(
+            urllib.request.Request(
+                base_url + "/api/download?md5=" + payload_md5, method="HEAD"
+            ),
+            timeout=10,
+        )
+    assert excinfo.value.code == 405
+
+
+def test_head_download_job_file_sends_no_body(base_url: str, payload_md5: str):
+    _, _, data = post_json(
+        base_url + "/api/downloads", {"md5": payload_md5, "filename": "book.pdf"}
+    )
+    job = wait_job(base_url + "/api/downloads/" + data["job"]["id"])
+    assert job["status"] == "done"
+    response = _raw_head(base_url, f"/api/downloads/{job['id']}/file")
+    head, _, body = response.partition(b"\r\n\r\n")
+    assert b" 200 " in head.split(b"\r\n", 1)[0]
+    assert body == b""
+
+
+def test_download_job_reports_interruption(
+    base_url: str, payload_md5: str, api: LibgenAPI, monkeypatch
+):
+    def boom(*args, **kwargs):
+        raise DownloadError("connection lost; partial file kept at .book.part")
+
+    monkeypatch.setattr(api, "download_to", boom)
+    status, _, data = post_json(base_url + "/api/downloads", {"md5": payload_md5})
+    assert status == 202
+    job = wait_job(base_url + "/api/downloads/" + data["job"]["id"])
+    assert job["status"] == "error"
+    assert "partial file kept" in job["error"]

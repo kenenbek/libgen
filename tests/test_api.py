@@ -319,3 +319,97 @@ def test_mirror_health_shape(api: LibgenAPI):
     health = api.health()
     assert health["status"] == "ok"
     assert health["mirrors"][0]["base"] == "https://libgen.li"
+
+
+def test_download_resumes_partial_file(
+    api: LibgenAPI, fake_client: FakeClient, payload_md5: str, tmp_path: Path
+):
+    target = tmp_path / "books"
+    target.mkdir()
+    part = target / f".{payload_md5}.part"
+    part.write_bytes(DOWNLOAD_PAYLOAD[:500])
+
+    result = api.download_to(payload_md5, target, resume=True, attempts=2)
+
+    assert result["verified"] is True
+    assert result["resumed"] is True
+    assert Path(result["path"]).read_bytes() == DOWNLOAD_PAYLOAD
+    assert not part.exists()
+    assert fake_client.range_headers[-1] == "bytes=500-"
+
+
+def test_download_finalizes_complete_part(
+    api: LibgenAPI, payload_md5: str, tmp_path: Path
+):
+    target = tmp_path / "books"
+    target.mkdir()
+    part = target / f".{payload_md5}.part"
+    part.write_bytes(DOWNLOAD_PAYLOAD)
+
+    result = api.download_to(payload_md5, target, resume=True)
+
+    assert result["verified"] is True
+    assert result["resumed"] is True
+    assert Path(result["path"]).read_bytes() == DOWNLOAD_PAYLOAD
+    assert not part.exists()
+
+
+def test_download_recovers_when_part_is_past_eof(
+    api: LibgenAPI, payload_md5: str, tmp_path: Path
+):
+    target = tmp_path / "books"
+    target.mkdir()
+    part = target / f".{payload_md5}.part"
+    part.write_bytes(DOWNLOAD_PAYLOAD + b"trailing garbage")
+
+    result = api.download_to(payload_md5, target, resume=True, attempts=1)
+
+    assert result["verified"] is True
+    assert result["size"] == len(DOWNLOAD_PAYLOAD)
+    assert Path(result["path"]).read_bytes() == DOWNLOAD_PAYLOAD
+    assert not part.exists()
+
+
+def test_download_ignores_part_from_a_different_file(
+    api: LibgenAPI, payload_md5: str, tmp_path: Path
+):
+    target = tmp_path / "books"
+    target.mkdir()
+    # A previous version keyed the part by display name, so two books with the
+    # same name could share (and corrupt) one partial payload.
+    stale = target / ".book.pdf.part"
+    stale.write_bytes(b"bytes from another book")
+
+    result = api.download_to(
+        payload_md5, target / "book.pdf", resume=True, attempts=1
+    )
+
+    assert result["verified"] is True
+    assert Path(result["path"]).read_bytes() == DOWNLOAD_PAYLOAD
+    assert stale.read_bytes() == b"bytes from another book"
+
+
+def test_download_retries_after_dropped_connection(
+    api: LibgenAPI,
+    fake_client: FakeClient,
+    payload_md5: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr("libgen_service.api.time.sleep", lambda _seconds: None)
+    fake_client.drops = 1
+    retries: list[tuple[int, int]] = []
+
+    result = api.download_to(
+        payload_md5,
+        tmp_path / "books",
+        resume=True,
+        attempts=2,
+        on_retry=lambda attempt, message, delay: retries.append((attempt, delay)),
+    )
+
+    assert result["verified"] is True
+    assert result["resumed"] is True
+    assert Path(result["path"]).read_bytes() == DOWNLOAD_PAYLOAD
+    assert retries == [(1, 1)]
+    assert any(value.startswith("bytes=") for value in fake_client.range_headers)

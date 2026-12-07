@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -24,18 +25,28 @@ class FakeResponse:
         url: str = "https://libgen.li/",
         status_code: int = 200,
         headers: dict[str, str] | None = None,
+        fail_after: int | None = None,
     ) -> None:
         self.text = text
         self.content = content
         self.url = url
         self.status_code = status_code
         self.headers = headers or {}
+        self.fail_after = fail_after
         self.mirror_base = "https://libgen.li"
         self.closed = False
 
     def iter_content(self, chunk_size: int = 65536):
+        sent = 0
         for start in range(0, len(self.content), chunk_size):
-            yield self.content[start : start + chunk_size]
+            chunk = self.content[start : start + chunk_size]
+            if self.fail_after is not None and sent + len(chunk) > self.fail_after:
+                remaining = self.fail_after - sent
+                if remaining > 0:
+                    yield chunk[:remaining]
+                raise ConnectionResetError("simulated dropped connection")
+            yield chunk
+            sent += len(chunk)
 
     def close(self) -> None:
         self.closed = True
@@ -55,6 +66,8 @@ class FakeClient:
         self.corrupt = corrupt
         self.missing_file = missing_file
         self.requests: list[tuple[str, str, dict]] = []
+        self.range_headers: list[str] = []
+        self.drops = 0
 
     def _json(self, name: str) -> dict:
         return json.loads((FIXTURES / name).read_text(encoding="utf-8-sig"))
@@ -108,14 +121,48 @@ class FakeClient:
                     headers={"Content-Type": "text/html; charset=UTF-8"},
                 )
             payload = b"corrupted bytes" if self.corrupt else self.payload
+            headers = kwargs.get("headers") or {}
+            range_header = str(headers.get("Range") or "")
+            start = 0
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", range_header)
+            if match:
+                start = int(match.group(1))
+                self.range_headers.append(range_header)
+            if start >= len(payload) and start:
+                return FakeResponse(
+                    url=path,
+                    status_code=416,
+                    headers={"Content-Range": f"bytes */{len(payload)}"},
+                )
+            body = payload[start:]
+            fail_after = None
+            if self.drops > 0:
+                self.drops -= 1
+                fail_after = max(1, len(payload) // 3)
+            if start:
+                return FakeResponse(
+                    content=body,
+                    url=path,
+                    status_code=206,
+                    headers={
+                        "Content-Type": "application/pdf",
+                        "Content-Length": str(len(body)),
+                        "Content-Range": (
+                            f"bytes {start}-{len(payload) - 1}/{len(payload)}"
+                        ),
+                        "Content-Disposition": 'attachment; filename="book.pdf"',
+                    },
+                    fail_after=fail_after,
+                )
             return FakeResponse(
-                content=payload,
+                content=body,
                 url=path,
                 headers={
                     "Content-Type": "application/pdf",
-                    "Content-Length": str(len(payload)),
+                    "Content-Length": str(len(body)),
                     "Content-Disposition": 'attachment; filename="book.pdf"',
                 },
+                fail_after=fail_after,
             )
         if path.startswith("/covers/"):
             return FakeResponse(
@@ -194,6 +241,7 @@ def api(tmp_path: Path, fake_client: FakeClient) -> LibgenAPI:
         mirrors=("https://libgen.li",),
         cache_dir=tmp_path / "cache",
         cache_ttl=600,
+        download_dir=tmp_path / "downloads",
         min_interval=0.0,
     )
     cache = TTLCache(tmp_path / "cache" / "cache.sqlite3", 600)
